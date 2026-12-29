@@ -1,0 +1,172 @@
+name: Build Leaflow IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: '自定义 Bundle ID（留空使用默认 com.leaflow.app，自签防冲突可改如 com.yourname.leaflow）'
+        required: false
+        default: ''
+        type: string
+      display_name:
+        description: '自定义桌面显示名称（留空使用默认 Leaflow）'
+        required: false
+        default: ''
+        type: string
+      include_simulator:
+        description: '是否额外编译 iOS 模拟器切片（纯真机安装 IPA 保持关闭可提速约 35%）'
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: '构建完成后自动发布到本仓库 GitHub Releases（方便手机直接下载）'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build Unsigned / Ad-Hoc IPA (macOS 26 + Xcode 26.5)
+    runs-on: macos-26
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26.5
+        run: |
+          if [ -d "/Applications/Xcode_26.5.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.5.app/Contents/Developer
+          elif ls -d /Applications/Xcode_26*.app >/dev/null 2>&1; then
+            LATEST_XCODE="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Run Architecture Boundary Gate
+        run: python3 scripts/check_architecture_boundaries.py
+
+      - name: Setup JDK 21 (for Gradle & LegadoJvmEngine)
+        id: jdk21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install GNU Build Tools via Homebrew
+        run: |
+          brew list autoconf >/dev/null 2>&1 || brew install autoconf
+          brew list m4 >/dev/null 2>&1 || brew install m4
+          brew list make >/dev/null 2>&1 || brew install make
+
+      - name: Cache Gradle Packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('LegadoJvmEngine/**/*.gradle*', 'LegadoJvmEngine/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Check Cached LegadoCoreEngine.xcframework
+        id: xcfw-cache
+        uses: actions/cache@v4
+        with:
+          path: LegadoJvmEngine/dist/LegadoCoreEngine.xcframework
+          key: legado-xcframework-v2-${{ runner.arch }}-sim_${{ inputs.include_simulator == true }}-${{ hashFiles('OpenJdkMobile/scripts/**', 'LegadoJvmEngine/build.gradle.kts', 'LegadoJvmEngine/scripts/**', 'LegadoJvmEngine/objc/**', 'LegadoJvmEngine/src/main/**', 'LegadoJvmEngine/src/aosp-vendored/**', 'LegadoJvmEngine/src/android-runtime/**', 'LegadoJvmEngine/src/legado-core/**', 'LegadoJvmEngine/src/engine/**') }}
+
+      - name: Cache OpenJDK Mobile Static Libraries (speeds up JVM-only edits)
+        if: steps.xcfw-cache.outputs.cache-hit != 'true'
+        id: openjdk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/legado-toolchain/libffi-ios
+            ~/.local/legado-toolchain/jdk26
+            ~/.local/legado-toolchain/gradle
+            ~/.local/legado-toolchain/src/openjdk-mobile
+          key: openjdk-mobile-ios-v2-${{ runner.arch }}-sim_${{ inputs.include_simulator == true }}-${{ hashFiles('OpenJdkMobile/scripts/**') }}
+          restore-keys: |
+            openjdk-mobile-ios-v2-${{ runner.arch }}-
+
+      - name: Build OpenJDK Mobile & LegadoCoreEngine.xcframework
+        if: steps.xcfw-cache.outputs.cache-hit != 'true'
+        env:
+          JAVA_HOME_21: ${{ steps.jdk21.outputs.path }}
+        run: |
+          bash OpenJdkMobile/scripts/setup_toolchain.sh
+          bash OpenJdkMobile/scripts/build_openjdk_ios.sh host
+          if [ "${{ inputs.include_simulator == true }}" = "true" ]; then
+            bash OpenJdkMobile/scripts/build_openjdk_ios.sh sim-arm64
+          fi
+          bash OpenJdkMobile/scripts/build_openjdk_ios.sh device
+          bash LegadoJvmEngine/scripts/build_xcframework.sh
+
+      - name: Run LegadoJvmEngine Unit Tests
+        env:
+          JAVA_HOME: ${{ steps.jdk21.outputs.path }}
+        run: |
+          if [ -x "$HOME/.local/legado-toolchain/gradle/bin/gradle" ]; then
+            GRADLE_BIN="$HOME/.local/legado-toolchain/gradle/bin/gradle"
+          else
+            brew list gradle >/dev/null 2>&1 || brew install gradle
+            GRADLE_BIN="$(command -v gradle)"
+          fi
+          "$GRADLE_BIN" -p LegadoJvmEngine --no-daemon test
+
+      - name: Resolve SPM & Build Leaflow IPA
+        run: |
+          EXTRA_XCODE_ARGS=()
+          if [ -n "${{ inputs.bundle_id }}" ]; then
+            EXTRA_XCODE_ARGS+=("PRODUCT_BUNDLE_IDENTIFIER=${{ inputs.bundle_id }}")
+          fi
+          if [ -n "${{ inputs.display_name }}" ]; then
+            EXTRA_XCODE_ARGS+=("INFOPLIST_KEY_CFBundleDisplayName=${{ inputs.display_name }}")
+          fi
+          LEAFLOW_IPA_NAME_SUFFIX="sideload" bash Tools/build-ipa.sh "${EXTRA_XCODE_ARGS[@]}"
+          ls -lh dist/*.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Leaflow-iOS-IPA
+          path: dist/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish IPA to GitHub Releases
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release != false) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IPA_FILE="$(ls dist/*.ipa | head -n 1)"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            RELEASE_TITLE="Leaflow ${TAG_NAME}"
+          else
+            SHORT_SHA="$(git rev-parse --short HEAD)"
+            TAG_NAME="build-$(date -u +%Y%m%d-%H%M%S)-${SHORT_SHA}"
+            RELEASE_TITLE="Leaflow 自用加固版 (${SHORT_SHA})"
+          fi
+          NOTES="### Leaflow iOS / iPadOS 26+ 自签安装包
+          - **支持安装方式**：SideStore / AltStore / Sideloadly / 爱思助手 / 轻松签 / TrollStore（已预置干净 Ad-Hoc 签名，免除付费 iCloud 权限冲突 \`0xe8008016\`）
+          - **内置自用安全加固**：EPUB 与主题包路径穿越拦截、外部 URL 与备份恢复二次确认、局域网 MCP Bearer Token 鉴权、公网 WebDAV 严格 TLS 证书校验、移除遗留第三方默认源。"
+          gh release create "$TAG_NAME" "$IPA_FILE" \
+            --title "$RELEASE_TITLE" \
+            --notes "$NOTES"
