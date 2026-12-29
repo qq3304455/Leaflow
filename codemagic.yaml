@@ -62,7 +62,8 @@ workflows:
             export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
           fi
           export JAVA_HOME_21="$JAVA_HOME"
-          if [ ! -d "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework" ]; then
+          if [ ! -f "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework/.leaflow_build_v5" ]; then
+            rm -rf "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework"
             bash OpenJdkMobile/scripts/setup_toolchain.sh
             bash OpenJdkMobile/scripts/build_openjdk_ios.sh host
             bash OpenJdkMobile/scripts/build_openjdk_ios.sh device
@@ -106,9 +107,12 @@ workflows:
           SHORT_SHA="$(git rev-parse --short HEAD)"
           TAG_NAME="${CM_TAG:-v3.0-${SHORT_SHA}-$(date -u +%Y%m%d%H%M)}"
           TITLE="Leaflow 自用加固版 (${SHORT_SHA})"
-          NOTES="### Leaflow iOS / iPadOS 26+ 自签安装包
-          - **支持安装方式**：SideStore / AltStore / Sideloadly / 爱思助手 / 轻松签 / TrollStore（Ad-Hoc 签名，免除 \`0xe8008016\` 权限冲突）
-          - **内置自用安全加固**：EPUB / 主题包 / 预设 / ZIP 路径穿越拦截、外部导入与备份恢复二次确认、局域网 MCP Bearer Token 鉴权、公网 WebDAV 严格 TLS 校验、离线渲染脚本隔离、移除遗留默认源。"
+          NOTES="$(cat <<'EOF'
+### Leaflow iOS / iPadOS 26+ 自签安装包
+- **支持安装方式**：SideStore / AltStore / Sideloadly / 爱思助手 / 轻松签 / TrollStore（Ad-Hoc 签名，免除 `0xe8008016` 权限冲突）
+- **内置自用安全加固**：EPUB / 主题包 / 预设 / ZIP 路径穿越拦截、外部导入与备份恢复二次确认、局域网 MCP Bearer Token 鉴权、公网 WebDAV 严格 TLS 校验、离线渲染脚本隔离、移除遗留默认源。
+EOF
+)"
           gh release create "$TAG_NAME" "$IPA_FILE" --title "$TITLE" --notes "$NOTES"
 
     artifacts:
