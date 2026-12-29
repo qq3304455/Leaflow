@@ -33,9 +33,10 @@ build_host_jdk() {
   echo "============================================================"
   echo ">>> Configuring & Building Host JDK ($conf_name)"
   echo "============================================================"
-  if ! xcrun -f metal >/dev/null 2>&1; then
-    echo ">>> Xcode 26 Metal toolchain missing; downloading MetalToolchain component..."
+  if ! xcrun metal --version >/dev/null 2>&1; then
+    echo ">>> Metal toolchain not runnable; downloading MetalToolchain component..."
     xcodebuild -downloadComponent MetalToolchain
+    xcrun metal --version || true
   fi
   (
     cd "$MOBILE_SRC"
