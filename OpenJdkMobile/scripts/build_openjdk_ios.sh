@@ -40,8 +40,8 @@ build_host_jdk() {
         --with-conf-name="$conf_name" \
         --with-boot-jdk="$JDK26_HOME" \
         --with-jobs="$NCPU" \
-        --disable-warnings-as-errors \
-        --enable-headless-only
+        --with-cups-include="$CUPS_INC" \
+        --disable-warnings-as-errors
     fi
     make CONF="$conf_name" JOBS="$NCPU" jdk-image
   )

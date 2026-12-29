@@ -54,6 +54,7 @@ workflows:
 
       - name: Build OpenJDK Mobile & LegadoCoreEngine.xcframework
         script: |
+          set -euo pipefail
           if [ -d "$(brew --prefix m4)/bin" ]; then
             export PATH="$(brew --prefix m4)/bin:$PATH"
           fi

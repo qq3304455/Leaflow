@@ -6,15 +6,26 @@ ENGINE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TOOLCHAIN_ROOT="${LEAFLOW_TOOLCHAIN_ROOT:-$HOME/.local/legado-toolchain}"
 OPENJDK_BUILD_ROOT="$TOOLCHAIN_ROOT/src/openjdk-mobile/build"
 
-if [ -x "$OPENJDK_BUILD_ROOT/macosx-aarch64-server-release/jdk/bin/jmod" ]; then
-  HOST_BUILD="$OPENJDK_BUILD_ROOT/macosx-aarch64-server-release"
-elif [ -x "$OPENJDK_BUILD_ROOT/macosx-x86_64-server-release/jdk/bin/jmod" ]; then
-  HOST_BUILD="$OPENJDK_BUILD_ROOT/macosx-x86_64-server-release"
-else
+HOST_BUILD=""
+HOST_JDK28=""
+for cand in \
+  "$OPENJDK_BUILD_ROOT/macosx-aarch64-server-release" \
+  "$OPENJDK_BUILD_ROOT/macosx-x86_64-server-release"; do
+  if [ -x "$cand/images/jdk/bin/jmod" ] && [ -x "$cand/images/jdk/bin/jlink" ]; then
+    HOST_BUILD="$cand"
+    HOST_JDK28="$cand/images/jdk/bin"
+    break
+  elif [ -x "$cand/jdk/bin/jmod" ] && [ -x "$cand/jdk/bin/jlink" ]; then
+    HOST_BUILD="$cand"
+    HOST_JDK28="$cand/jdk/bin"
+    break
+  fi
+done
+if [ -z "$HOST_BUILD" ] || [ -z "$HOST_JDK28" ]; then
   echo "ERROR: Host JDK (jmod/jlink) not found under $OPENJDK_BUILD_ROOT. Run 'bash OpenJdkMobile/scripts/build_openjdk_ios.sh host' first." >&2
   exit 1
 fi
-HOST_JDK28="$HOST_BUILD/jdk/bin"
+echo ">>> Using Host JDK tools: $HOST_JDK28"
 
 if [ -d "$OPENJDK_BUILD_ROOT/iossim-arm64-zero-release/images/static-libs/lib" ]; then
   SIM_BUILD="$OPENJDK_BUILD_ROOT/iossim-arm64-zero-release"
@@ -35,9 +46,13 @@ LIBFFI_ROOT="$TOOLCHAIN_ROOT/libffi-ios"
 
 # Base JDK asset directory providing full jdk/modules, tzdb.dat, cacerts, conf/security
 if [ -d "$SIM_BUILD/jdk/modules/java.base" ] && [ -f "$SIM_BUILD/jdk/lib/tzdb.dat" ]; then
-  BASE_JDK_BUILD="$SIM_BUILD"
+  BASE_JDK_DIR="$SIM_BUILD/jdk"
+elif [ -d "$HOST_BUILD/jdk/modules/java.base" ] && [ -f "$HOST_BUILD/jdk/lib/tzdb.dat" ]; then
+  BASE_JDK_DIR="$HOST_BUILD/jdk"
+elif [ -d "$HOST_BUILD/images/jdk/conf" ] && [ -f "$HOST_BUILD/images/jdk/lib/tzdb.dat" ]; then
+  BASE_JDK_DIR="$HOST_BUILD/images/jdk"
 else
-  BASE_JDK_BUILD="$HOST_BUILD"
+  BASE_JDK_DIR="$HOST_BUILD/jdk"
 fi
 
 BUILD_TMP="$ENGINE_DIR/build/xcframework-stage"
@@ -83,10 +98,10 @@ build_jimage() {
   local SIG_SOURCE="${ARCH_OVERRIDE_BUILD:-$SIM_BUILD}/images/static-libs/lib/zero/libjvm.a"
   for asset in \
     "$SIG_SOURCE" \
-    "$BASE_JDK_BUILD/jdk/lib/tzdb.dat" \
-    "$BASE_JDK_BUILD/jdk/lib/security/cacerts" \
+    "$BASE_JDK_DIR/lib/tzdb.dat" \
+    "$BASE_JDK_DIR/lib/security/cacerts" \
     "${ARCH_OVERRIDE_BUILD:+$ARCH_OVERRIDE_BUILD/jdk/lib/security/cacerts}" \
-    "$BASE_JDK_BUILD/jdk/conf/security/java.security"; do
+    "$BASE_JDK_DIR/conf/security/java.security"; do
     if [ -n "$asset" ] && [ -f "$asset" ]; then
       SIG_PARTS+=("$(stat -f '%z-%m' "$asset" 2>/dev/null || wc -c < "$asset")")
     fi
@@ -105,7 +120,7 @@ build_jimage() {
   mkdir -p "$STAGE_CLEAN" "$STAGE_JMODS"
 
   for m in "${MODS[@]}"; do
-    local BASE_DIR="$BASE_JDK_BUILD/jdk/modules/$m"
+    local BASE_DIR="$BASE_JDK_DIR/modules/$m"
     if [ ! -d "$BASE_DIR" ]; then
       echo "ERROR: Missing JDK module directory: $BASE_DIR" >&2
       exit 1
@@ -135,23 +150,23 @@ build_jimage() {
     --output "$OUT_CACHE"
 
   mkdir -p "$OUT_CACHE/conf" "$OUT_CACHE/lib/security"
-  if [ ! -d "$BASE_JDK_BUILD/jdk/conf" ] || [ ! -d "$BASE_JDK_BUILD/jdk/lib/security" ] || [ ! -f "$BASE_JDK_BUILD/jdk/lib/tzdb.dat" ]; then
-    echo "ERROR: Missing required OpenJDK runtime assets under $BASE_JDK_BUILD/jdk" >&2
+  if [ ! -d "$BASE_JDK_DIR/conf" ] || [ ! -d "$BASE_JDK_DIR/lib/security" ] || [ ! -f "$BASE_JDK_DIR/lib/tzdb.dat" ]; then
+    echo "ERROR: Missing required OpenJDK runtime assets under $BASE_JDK_DIR" >&2
     exit 1
   fi
-  cp -RL "$BASE_JDK_BUILD/jdk/conf/"* "$OUT_CACHE/conf/"
+  cp -RL "$BASE_JDK_DIR/conf/"* "$OUT_CACHE/conf/"
   if [ -n "$ARCH_OVERRIDE_BUILD" ] && [ -d "$ARCH_OVERRIDE_BUILD/jdk/conf" ]; then
     cp -RL "$ARCH_OVERRIDE_BUILD/jdk/conf/"* "$OUT_CACHE/conf/"
   fi
-  cp -RL "$BASE_JDK_BUILD/jdk/lib/security/"* "$OUT_CACHE/lib/security/"
+  cp -RL "$BASE_JDK_DIR/lib/security/"* "$OUT_CACHE/lib/security/"
   if [ -n "$ARCH_OVERRIDE_BUILD" ] && [ -d "$ARCH_OVERRIDE_BUILD/jdk/lib/security" ]; then
     cp -RL "$ARCH_OVERRIDE_BUILD/jdk/lib/security/"* "$OUT_CACHE/lib/security/"
   fi
-  cp -L "$BASE_JDK_BUILD/jdk/lib/tzdb.dat" "$OUT_CACHE/lib/"
+  cp -L "$BASE_JDK_DIR/lib/tzdb.dat" "$OUT_CACHE/lib/"
   if [ -n "$ARCH_OVERRIDE_BUILD" ] && [ -f "$ARCH_OVERRIDE_BUILD/jdk/lib/jvm.cfg" ]; then
     cp -L "$ARCH_OVERRIDE_BUILD/jdk/lib/jvm.cfg" "$OUT_CACHE/lib/"
-  elif [ -f "$BASE_JDK_BUILD/jdk/lib/jvm.cfg" ]; then
-    cp -L "$BASE_JDK_BUILD/jdk/lib/jvm.cfg" "$OUT_CACHE/lib/"
+  elif [ -f "$BASE_JDK_DIR/lib/jvm.cfg" ]; then
+    cp -L "$BASE_JDK_DIR/lib/jvm.cfg" "$OUT_CACHE/lib/"
   fi
   if [ ! -f "$OUT_CACHE/lib/modules" ] || [ ! -f "$OUT_CACHE/lib/security/cacerts" ] || [ ! -f "$OUT_CACHE/lib/tzdb.dat" ]; then
     echo "ERROR: Incomplete jimage cache at $OUT_CACHE (missing modules/cacerts/tzdb.dat)" >&2
