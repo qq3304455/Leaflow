@@ -94,5 +94,22 @@ workflows:
           bash Tools/build-ipa.sh "${EXTRA_XCODE_ARGS[@]}"
           ls -lh dist/*.ipa
 
+      - name: Publish IPA to GitHub Releases (when GITHUB_TOKEN is configured)
+        script: |
+          set -euo pipefail
+          if [ -z "${GITHUB_TOKEN:-}" ]; then
+            echo "GITHUB_TOKEN not set in Codemagic environment variables; skipping auto GitHub Release upload."
+            exit 0
+          fi
+          command -v gh >/dev/null 2>&1 || brew install gh
+          IPA_FILE="$(ls dist/*.ipa | head -n 1)"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          TAG_NAME="${CM_TAG:-v3.0-${SHORT_SHA}-$(date -u +%Y%m%d%H%M)}"
+          TITLE="Leaflow 自用加固版 (${SHORT_SHA})"
+          NOTES="### Leaflow iOS / iPadOS 26+ 自签安装包
+          - **支持安装方式**：SideStore / AltStore / Sideloadly / 爱思助手 / 轻松签 / TrollStore（Ad-Hoc 签名，免除 \`0xe8008016\` 权限冲突）
+          - **内置自用安全加固**：EPUB / 主题包 / 预设 / ZIP 路径穿越拦截、外部导入与备份恢复二次确认、局域网 MCP Bearer Token 鉴权、公网 WebDAV 严格 TLS 校验、离线渲染脚本隔离、移除遗留默认源。"
+          gh release create "$TAG_NAME" "$IPA_FILE" --title "$TITLE" --notes "$NOTES"
+
     artifacts:
       - dist/*.ipa
