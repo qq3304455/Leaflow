@@ -10,9 +10,7 @@ workflows:
       vars:
         CI: "true"
         LEAFLOW_IPA_NAME_SUFFIX: "sideload"
-        # 如需自定义 Bundle ID 或显示名称，可在 Codemagic 界面环境变量中覆盖
-        CUSTOM_BUNDLE_ID: ""
-        CUSTOM_DISPLAY_NAME: ""
+        # 如需自定义 Bundle ID 或显示名称，可在 Codemagic 界面环境变量中新增 CUSTOM_BUNDLE_ID / CUSTOM_DISPLAY_NAME
 
     cache:
       cache_paths:
@@ -86,11 +84,11 @@ workflows:
       - name: Build Leaflow Ad-Hoc / Unsigned IPA
         script: |
           EXTRA_XCODE_ARGS=()
-          if [ -n "$CUSTOM_BUNDLE_ID" ]; then
-            EXTRA_XCODE_ARGS+=("PRODUCT_BUNDLE_IDENTIFIER=$CUSTOM_BUNDLE_ID")
+          if [ -n "${CUSTOM_BUNDLE_ID:-}" ]; then
+            EXTRA_XCODE_ARGS+=("PRODUCT_BUNDLE_IDENTIFIER=${CUSTOM_BUNDLE_ID}")
           fi
-          if [ -n "$CUSTOM_DISPLAY_NAME" ]; then
-            EXTRA_XCODE_ARGS+=("INFOPLIST_KEY_CFBundleDisplayName=$CUSTOM_DISPLAY_NAME")
+          if [ -n "${CUSTOM_DISPLAY_NAME:-}" ]; then
+            EXTRA_XCODE_ARGS+=("INFOPLIST_KEY_CFBundleDisplayName=${CUSTOM_DISPLAY_NAME}")
           fi
           bash Tools/build-ipa.sh "${EXTRA_XCODE_ARGS[@]}"
           ls -lh dist/*.ipa
