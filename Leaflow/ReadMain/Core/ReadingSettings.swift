@@ -162,7 +162,7 @@ class ReadingSettings {
     }
     var fontFamily: String {
         didSet {
-            save(); markNeedsRepagination(); _invalidateFontCaches()
+            save(); _invalidateFontCaches(); markNeedsRepagination()
             // CSS 章节标题的缓存键已包含 fontFamily，但旧截图/高度缓存需清除以避免残留
             ChapterTitleSnapshotService.shared.clearCache()
             ChapterTitleHeightCache.shared.clear()

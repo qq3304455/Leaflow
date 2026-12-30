@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 final class CustomFontService {
     static let shared = CustomFontService()
 
-    /// 兼容 iOS 文件选择器：除 `.font` 外显式包含常见字体扩展名（避免从 QQ/微信/网盘保存后被识别为 data 而变灰）
+    /// 兼容 iOS 文件选择器：包含 `.data` / `.item` 防止从 QQ/微信/网盘保存的字体文件被识别为通用二进制而变灰不可选；
+    /// 选中后由 CoreText `CTFontManagerCreateFontDescriptorsFromURL` 严格校验文件内容是否为有效字体。
     static let supportedImportContentTypes: [UTType] = {
         var types: [UTType] = [.font]
         for ext in ["ttf", "otf", "ttc", "otc", "woff", "woff2"] {
@@ -18,6 +19,8 @@ final class CustomFontService {
                 types.append(ut)
             }
         }
+        types.append(.data)
+        types.append(.item)
         return types
     }()
     
@@ -183,7 +186,7 @@ final class CustomFontService {
         
         // 3. 复制文件到字体目录
         let id = UUID().uuidString
-        let ext = sourceURL.pathExtension.lowercased()
+        let ext = resolvedFontFileExtension(for: sourceURL)
         let destFileName = "\(id).\(ext)"
         let destURL = fontsDirectory.appendingPathComponent(destFileName)
         
@@ -246,7 +249,7 @@ final class CustomFontService {
         
         // 3. 复制文件到统一字体目录
         let id = UUID().uuidString
-        let ext = fileURL.pathExtension.lowercased()
+        let ext = resolvedFontFileExtension(for: fileURL)
         let destFileName = "\(id).\(ext)"
         let destURL = fontsDirectory.appendingPathComponent(destFileName)
         
@@ -442,11 +445,30 @@ final class CustomFontService {
         saveFontList()
     }
 
+    private func resolvedFontFileExtension(for url: URL) -> String {
+        let rawExt = url.pathExtension.lowercased()
+        if ["ttf", "otf", "ttc", "otc", "woff", "woff2"].contains(rawExt) {
+            return rawExt
+        }
+        if let handle = try? FileHandle(forReadingFrom: url) {
+            defer { try? handle.close() }
+            if let header = try? handle.read(upToCount: 4), header.count == 4 {
+                let bytes = [UInt8](header)
+                if bytes == [0x4F, 0x54, 0x54, 0x4F] { return "otf" } // OTTO
+                if bytes == [0x74, 0x74, 0x63, 0x66] { return "ttc" } // ttcf
+                if bytes == [0x77, 0x4F, 0x46, 0x32] { return "woff2" } // wOF2
+                if bytes == [0x77, 0x4F, 0x46, 0x46] { return "woff" } // wOFF
+                if bytes == [0x00, 0x01, 0x00, 0x00] || bytes == [0x74, 0x72, 0x75, 0x65] { return "ttf" }
+            }
+        }
+        return rawExt.isEmpty ? "ttf" : rawExt
+    }
+
     private func fontWebMetadata(forExtension fileExtension: String) -> (mimeType: String, formatName: String?) {
         switch fileExtension {
         case "ttf": return ("font/ttf", "truetype")
         case "otf": return ("font/otf", "opentype")
-        case "ttc", "otc": return ("font/collection", "collection")
+        case "ttc", "otc": return ("font/collection", nil) // WebKit 不识别 format('collection')，省略 format 让引擎自动识别
         case "woff": return ("font/woff", "woff")
         case "woff2": return ("font/woff2", "woff2")
         default: return ("application/octet-stream", nil)

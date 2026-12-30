@@ -149,14 +149,20 @@ struct FontManageView: View {
                 }
             }
             if !errors.isEmpty {
-                importError = errors.joined(separator: "\n")
-                showImportError = true
+                let message = errors.joined(separator: "\n")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    importError = message
+                    showImportError = true
+                }
             }
             refreshToken += 1
             
         case .failure(let error):
-            importError = error.localizedDescription
-            showImportError = true
+            let message = error.localizedDescription
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                importError = message
+                showImportError = true
+            }
         }
     }
 }

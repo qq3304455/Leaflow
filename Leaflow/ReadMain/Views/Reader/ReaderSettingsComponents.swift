@@ -122,12 +122,18 @@ struct FontPickerView: View {
                 case .success(let info):
                     selectedFont = info.postScriptName
                 case .failure(let error):
-                    importError = error.localizedDescription
-                    showImportError = true
+                    let message = error.localizedDescription
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        importError = message
+                        showImportError = true
+                    }
                 }
             case .failure(let error):
-                importError = error.localizedDescription
-                showImportError = true
+                let message = error.localizedDescription
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    importError = message
+                    showImportError = true
+                }
             }
         }
         .alert("导入失败", isPresented: $showImportError) {
