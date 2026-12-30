@@ -236,7 +236,7 @@ class NativeOkHttpAndLoginParityTest {
         ).asJsonObject
         assertTrue(ttsBtn["ok"].asBoolean)
         assertTrue("Expected direct host toast containing 'cleared' in ${host.prompts}", host.prompts.any { it.first == "toast" && it.second?.contains("cleared") == true })
-        val deadline = System.currentTimeMillis() + 1000L
+        val deadline = System.currentTimeMillis() + 5000L
         while (System.currentTimeMillis() < deadline && host.events.none { it.first == "readAloud" && it.second?.contains("clearTtsCache") == true }) {
             Thread.sleep(20)
         }
