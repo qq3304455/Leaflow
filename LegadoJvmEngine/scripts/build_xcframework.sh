@@ -108,7 +108,7 @@ build_jimage() {
   done
   local INPUT_SIG
   INPUT_SIG="$(printf '%s\n' "${SIG_PARTS[@]}" | shasum -a 256 | awk '{print substr($1,1,16)}')"
-  local MARKER="v5-uncompressed-$ARCH_KEY-$INPUT_SIG"
+  local MARKER="v6-zero-signal-fix-$ARCH_KEY-$INPUT_SIG"
   if [ -f "$OUT_CACHE/lib/modules" ] && [ -f "$OUT_CACHE/lib/tzdb.dat" ] && [ -f "$OUT_CACHE/lib/security/cacerts" ] && [ -f "$OUT_CACHE/.marker" ] && [ "$(cat "$OUT_CACHE/.marker")" = "$MARKER" ]; then
     ls -lh "$OUT_CACHE/lib/modules"
     return 0
@@ -313,6 +313,6 @@ xcodebuild -create-xcframework \
   "${XCFRAMEWORK_ARGS[@]}" \
   -output "$OUT_XCFRAMEWORK"
 
-echo "v5-uncompressed-ios-framework-lookup" > "$OUT_XCFRAMEWORK/.leaflow_build_v5"
+echo "v6-zero-signal-fix-and-framework-lookup" > "$OUT_XCFRAMEWORK/.leaflow_build_v6"
 echo ">>> DONE: $OUT_XCFRAMEWORK"
 du -sh "$OUT_XCFRAMEWORK"

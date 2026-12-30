@@ -108,6 +108,104 @@ if marker not in jni_text:
     print(f"Patched {jni_md}")
 else:
     print(f"Already patched: {jni_md}")
+
+sig_marker = "LEAFLOW_IOS_ZERO_SIGNAL_FIX"
+
+os_zero = src_root / "src/hotspot/os_cpu/bsd_zero/os_bsd_zero.cpp"
+zero_text = os_zero.read_text(encoding="utf-8")
+if sig_marker not in zero_text:
+    old_zero_inc = '#include "utilities/vmError.hpp"\n'
+    new_zero_inc = (
+        '#include "utilities/vmError.hpp"\n'
+        '#if defined(__APPLE__) && defined(__aarch64__)\n'
+        '#include <mach/arm/thread_status.h>\n'
+        '#endif\n'
+    )
+    if old_zero_inc not in zero_text:
+        raise SystemExit(f"ERROR: Could not locate vmError.hpp include in {os_zero}")
+    zero_text = zero_text.replace(old_zero_inc, new_zero_inc, 1)
+
+    old_zero_pc = """address os::Posix::ucontext_get_pc(const ucontext_t* uc) {
+  ShouldNotCallThis();
+  return nullptr;
+}
+
+void os::Posix::ucontext_set_pc(ucontext_t * uc, address pc) {
+  ShouldNotCallThis();
+}"""
+    new_zero_pc = """address os::Posix::ucontext_get_pc(const ucontext_t* uc) {
+#if defined(__APPLE__) && defined(__aarch64__)
+  // LEAFLOW_IOS_ZERO_SIGNAL_FIX: On iOS/macOS arm64 Zero VM, read real PC instead of aborting.
+  if (uc == nullptr || uc->uc_mcontext == nullptr) {
+    return nullptr;
+  }
+  return (address)arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
+#else
+  ShouldNotCallThis();
+  return nullptr;
+#endif
+}
+
+void os::Posix::ucontext_set_pc(ucontext_t * uc, address pc) {
+#if defined(__APPLE__) && defined(__aarch64__)
+  if (uc != nullptr && uc->uc_mcontext != nullptr) {
+    arm_thread_state64_set_pc_fptr(uc->uc_mcontext->__ss, (void*)pc);
+  }
+#else
+  ShouldNotCallThis();
+#endif
+}"""
+    if old_zero_pc not in zero_text:
+        raise SystemExit(f"ERROR: Could not locate ucontext_get_pc/ucontext_set_pc in {os_zero}")
+    os_zero.write_text(zero_text.replace(old_zero_pc, new_zero_pc, 1), encoding="utf-8")
+    print(f"Patched {os_zero}")
+else:
+    print(f"Already patched: {os_zero}")
+
+signals_cpp = src_root / "src/hotspot/os/posix/signals_posix.cpp"
+sig_text = signals_cpp.read_text(encoding="utf-8")
+if sig_marker not in sig_text:
+    old_sig_head = """  bool signal_was_handled = false;
+
+  // Handle assertion poison page accesses."""
+    new_sig_head = """  bool signal_was_handled = false;
+
+  // LEAFLOW_IOS_ZERO_SIGNAL_FIX: Ignore SIGPIPE/SIGXFSZ before touching ucontext_get_pc.
+  if (sig == SIGPIPE || sig == SIGXFSZ) {
+    PosixSignals::chained_handler(sig, info, ucVoid);
+    return 1;
+  }
+
+  // Handle assertion poison page accesses."""
+    if old_sig_head not in sig_text:
+        raise SystemExit(f"ERROR: Could not locate signal_was_handled block in {signals_cpp}")
+    sig_text = sig_text.replace(old_sig_head, new_sig_head, 1)
+
+    old_install = """  set_signal_handler(SIGSEGV);
+  set_signal_handler(SIGPIPE);
+  set_signal_handler(SIGBUS);
+  set_signal_handler(SIGILL);
+  set_signal_handler(SIGFPE);
+  PPC64_ONLY(set_signal_handler(SIGTRAP);)
+  set_signal_handler(SIGXFSZ);"""
+    new_install = """  set_signal_handler(SIGSEGV);
+#if !(defined(__APPLE__) && defined(ZERO))
+  set_signal_handler(SIGPIPE);
+#endif
+  set_signal_handler(SIGBUS);
+  set_signal_handler(SIGILL);
+  set_signal_handler(SIGFPE);
+  PPC64_ONLY(set_signal_handler(SIGTRAP);)
+#if !(defined(__APPLE__) && defined(ZERO))
+  set_signal_handler(SIGXFSZ);
+#endif"""
+    if old_install not in sig_text:
+        raise SystemExit(f"ERROR: Could not locate install_signal_handlers() calls in {signals_cpp}")
+    sig_text = sig_text.replace(old_install, new_install, 1)
+    signals_cpp.write_text(sig_text, encoding="utf-8")
+    print(f"Patched {signals_cpp}")
+else:
+    print(f"Already patched: {signals_cpp}")
 PY
 }
 

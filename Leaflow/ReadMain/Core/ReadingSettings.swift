@@ -1910,14 +1910,22 @@ class ReadingSettings {
                 prefersSimplifiedChinese: isSimplifiedChinese
             )
         } else {
-            // 自定义字体：通过 family + weight descriptor 查找最匹配的字重变体
+            // 自定义字体：仅当家族内确实存在多个变体且目标字重非默认 Regular 时才按 descriptor 匹配，
+            // 避免单字重中文字体被 UIFontDescriptor 错误回退到系统字体。
             if let customFont = UIFont(name: fontFamily, size: fontSize) {
                 let familyName = customFont.familyName
-                let descriptor = UIFontDescriptor(fontAttributes: [
-                    .family: familyName,
-                    .traits: [UIFontDescriptor.TraitKey.weight: weight]
-                ])
-                return UIFont(descriptor: descriptor, size: fontSize)
+                let familyFonts = UIFont.fontNames(forFamilyName: familyName)
+                if familyFonts.count > 1 && abs(weight.rawValue - UIFont.Weight.regular.rawValue) > 0.01 {
+                    let descriptor = UIFontDescriptor(fontAttributes: [
+                        .family: familyName,
+                        .traits: [UIFontDescriptor.TraitKey.weight: weight]
+                    ])
+                    let candidate = UIFont(descriptor: descriptor, size: fontSize)
+                    if candidate.familyName == familyName {
+                        return candidate
+                    }
+                }
+                return customFont
             }
             // 字体不可用（可能已被删除），回退到系统字体
             Logger.warning("字体 '\(fontFamily)' 不可用，回退到系统字体", module: .general)

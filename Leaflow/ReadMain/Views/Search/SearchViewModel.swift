@@ -260,7 +260,7 @@ class SearchViewModel {
                     guard let self, self.searchId == mySearchId else { return }
                     Logger.warning("[搜索] SearchModel 会话异常: \(error.localizedDescription)", module: .search)
                     self.isSearching = false
-                    self.searchProgress = ""
+                    self.searchProgress = "搜索异常：\(error.localizedDescription)"
                     if !self.searchResults.isEmpty {
                         SearchResultCache.shared.markComplete()
                     }

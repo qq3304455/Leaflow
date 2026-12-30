@@ -62,7 +62,7 @@ workflows:
             export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
           fi
           export JAVA_HOME_21="$JAVA_HOME"
-          if [ ! -f "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework/.leaflow_build_v5" ]; then
+          if [ ! -f "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework/.leaflow_build_v6" ]; then
             rm -rf "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework"
             bash OpenJdkMobile/scripts/setup_toolchain.sh
             bash OpenJdkMobile/scripts/build_openjdk_ios.sh host

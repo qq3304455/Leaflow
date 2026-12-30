@@ -2,6 +2,7 @@
 #import <os/log.h>
 #include <jni.h>
 #include <pthread.h>
+#include <signal.h>
 #include <atomic>
 #include <climits>
 #include <cstdlib>
@@ -548,6 +549,8 @@ bool EnsureJvmBooted(NSError * _Nullable * _Nullable outError) {
     }
 
     pthread_once(&gDetachKeyOnce, CreateDetachKey);
+    // Ensure SIGPIPE never terminates the iOS host process on aborted sockets.
+    signal(SIGPIPE, SIG_IGN);
 
     NSString *jarPath = nil;
     NSString *javaHome = ResolveJvmRoot(&jarPath);
@@ -614,6 +617,8 @@ bool EnsureJvmBooted(NSError * _Nullable * _Nullable outError) {
         return false;
     }
     gJvm.store(createdVm, std::memory_order_release);
+    // Keep SIGPIPE ignored after VM bootstrap so aborted sockets never trigger process termination.
+    signal(SIGPIPE, SIG_IGN);
     // Ensure the GCD worker thread that created the VM detaches cleanly on thread exit.
     pthread_setspecific(gDetachKey, (void *)1);
 

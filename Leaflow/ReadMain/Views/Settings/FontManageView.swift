@@ -52,7 +52,7 @@ struct FontManageView: View {
         }
         .copiedFileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [.font],
+            allowedContentTypes: CustomFontService.supportedImportContentTypes,
             allowsMultipleSelection: true
         ) { result in
             handleImport(result)

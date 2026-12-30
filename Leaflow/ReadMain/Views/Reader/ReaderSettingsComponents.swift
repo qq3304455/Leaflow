@@ -111,7 +111,7 @@ struct FontPickerView: View {
         .navigationTitle("选择字体")
         .copiedFileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [.font],
+            allowedContentTypes: CustomFontService.supportedImportContentTypes,
             allowsMultipleSelection: false
         ) { result in
             switch result {

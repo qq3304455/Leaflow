@@ -1,11 +1,25 @@
 import Foundation
 import CoreText
+import Observation
 import UIKit
+import UniformTypeIdentifiers
 
 /// 管理用户导入的自定义字体（导入、注册、删除、列表）
 @MainActor
+@Observable
 final class CustomFontService {
     static let shared = CustomFontService()
+
+    /// 兼容 iOS 文件选择器：除 `.font` 外显式包含常见字体扩展名（避免从 QQ/微信/网盘保存后被识别为 data 而变灰）
+    static let supportedImportContentTypes: [UTType] = {
+        var types: [UTType] = [.font]
+        for ext in ["ttf", "otf", "ttc", "otc", "woff", "woff2"] {
+            if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
+                types.append(ut)
+            }
+        }
+        return types
+    }()
     
     /// 已导入的字体信息列表
     struct FontInfo: Codable, Identifiable, Equatable {
@@ -51,8 +65,8 @@ final class CustomFontService {
     /// 已导入字体列表（持久化）
     private(set) var importedFonts: [FontInfo] = []
     
-    private let fontsDirectoryName = "CustomFonts"
-    private let database = AppDatabase.shared
+    @ObservationIgnored private let fontsDirectoryName = "CustomFonts"
+    @ObservationIgnored private let database = AppDatabase.shared
     
     private init() {
         loadFontList()
