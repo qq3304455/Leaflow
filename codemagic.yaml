@@ -18,7 +18,7 @@ workflows:
         - ~/.local/legado-toolchain/libffi-ios
         - ~/.local/legado-toolchain/jdk26
         - ~/.local/legado-toolchain/gradle
-        - LegadoJvmEngine/dist/LegadoCoreEngine.xcframework
+        - $CM_BUILD_DIR/LegadoJvmEngine/dist/LegadoCoreEngine.xcframework
 
     scripts:
       - name: Select Xcode 26.x & Check Toolchain
@@ -39,6 +39,10 @@ workflows:
 
       - name: Install GNU Build Tools via Homebrew
         script: |
+          if [ -f "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework/.leaflow_build_v6" ]; then
+            echo ">>> Cached LegadoCoreEngine.xcframework (.leaflow_build_v6) found; skipping GNU build tools install."
+            exit 0
+          fi
           brew list autoconf >/dev/null 2>&1 || brew install autoconf
           brew list m4 >/dev/null 2>&1 || brew install m4
           brew list make >/dev/null 2>&1 || brew install make
