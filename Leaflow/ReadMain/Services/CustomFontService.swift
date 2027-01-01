@@ -10,19 +10,9 @@ import UniformTypeIdentifiers
 final class CustomFontService {
     static let shared = CustomFontService()
 
-    /// 兼容 iOS 文件选择器：包含 `.data` / `.item` 防止从 QQ/微信/网盘保存的字体文件被识别为通用二进制而变灰不可选；
+    /// 使用 `.item` 确保 iOS 26/27 文件选择器中任何来源（QQ/微信/网盘/iCloud）的字体文件均可点击选中；
     /// 选中后由 CoreText `CTFontManagerCreateFontDescriptorsFromURL` 严格校验文件内容是否为有效字体。
-    static let supportedImportContentTypes: [UTType] = {
-        var types: [UTType] = [.font]
-        for ext in ["ttf", "otf", "ttc", "otc", "woff", "woff2"] {
-            if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
-                types.append(ut)
-            }
-        }
-        types.append(.data)
-        types.append(.item)
-        return types
-    }()
+    static let supportedImportContentTypes: [UTType] = [.item]
     
     /// 已导入的字体信息列表
     struct FontInfo: Codable, Identifiable, Equatable {
@@ -226,6 +216,39 @@ final class CustomFontService {
         return .success(info)
     }
     
+    /// 扫描「文件 → 我的 iPhone → Leaflow」根目录及 CustomFonts 目录下尚未入库的字体文件并自动导入注册。
+    @discardableResult
+    func scanDocumentsForFonts() -> (imported: Int, lastFont: FontInfo?) {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let knownFiles = Set(importedFonts.map(\.fileName))
+        let allowedExts = Set(["ttf", "otf", "ttc", "otc", "woff", "woff2"])
+        var importedCount = 0
+        var lastInfo: FontInfo?
+
+        for dir in [docs, fontsDirectory] {
+            guard let urls = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            for url in urls {
+                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let ext = url.pathExtension.lowercased()
+                guard allowedExts.contains(ext) else { continue }
+                if dir == fontsDirectory && knownFiles.contains(url.lastPathComponent) {
+                    continue
+                }
+                if case .success(let info) = importFontFromLocalFile(url) {
+                    importedCount += 1
+                    lastInfo = info
+                }
+            }
+        }
+        return (importedCount, lastInfo)
+    }
+
     // MARK: - 从本地路径导入字体（供主题导入使用）
     
     /// 从本地文件路径导入字体到统一目录，如果已存在相同 postScriptName 则跳过复制并返回已有记录

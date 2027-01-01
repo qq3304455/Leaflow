@@ -3,10 +3,13 @@ import UniformTypeIdentifiers
 
 struct FontManageView: View {
     private let fontService = CustomFontService.shared
+    private let readingSettings = ReadingSettings.shared
     
     @State private var showFileImporter = false
     @State private var importError: String?
     @State private var showImportError = false
+    @State private var statusMessage: String?
+    @State private var showStatusMessage = false
     @State private var fontToDelete: CustomFontService.FontInfo?
     @State private var deleteUsages: [String] = []
     @State private var showDeleteConfirm = false
@@ -14,12 +17,40 @@ struct FontManageView: View {
     
     var body: some View {
         List {
+            Section("默认字体") {
+                Button {
+                    readingSettings.fontFamily = "System"
+                    refreshToken += 1
+                    statusMessage = "已切换为系统默认字体"
+                    showStatusMessage = true
+                } label: {
+                    HStack {
+                        Text("系统默认字体")
+                            .font(.themed(.body).weight(.medium))
+                            .appThemeText(.primary)
+                        Spacer()
+                        if readingSettings.fontFamily == "System" {
+                            Image(systemName: "checkmark")
+                                .foregroundColor(.accentColor)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .glassListSection()
+
             if fontService.importedFonts.isEmpty {
                 Section {
                     ContentUnavailableView {
                         AppThemeSettingsLabel("暂无自定义字体", systemImage: "textformat", titleLevel: .secondary)
                     } description: {
-                        Text("点击右上角导入 .ttf、.otf、.ttc 格式的字体文件")
+                        Text("点击右上角导入，或将 .ttf/.otf/.ttc 放入「文件 → 我的 iPhone → Leaflow」后点击扫描。")
+                    }
+                    Button {
+                        scanLocalFonts()
+                    } label: {
+                        Label("扫描「文件」App 中的字体", systemImage: "folder.badge.plus")
                     }
                 }
                 .glassListSection()
@@ -32,8 +63,13 @@ struct FontManageView: View {
                         guard let index = indexSet.first else { return }
                         confirmDelete(fontService.importedFonts[index])
                     }
+                    Button {
+                        scanLocalFonts()
+                    } label: {
+                        Label("扫描「文件」App 中的字体", systemImage: "folder.badge.plus")
+                    }
                 } header: {
-                    Text("\(fontService.importedFonts.count) 个自定义字体")
+                    Text("\(fontService.importedFonts.count) 个自定义字体（点击切换为阅读字体）")
                 }
                 .glassListMultiRowSection()
             }
@@ -50,12 +86,17 @@ struct FontManageView: View {
                 }
             }
         }
-        .copiedFileImporter(
+        .fileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: CustomFontService.supportedImportContentTypes,
             allowsMultipleSelection: true
         ) { result in
             handleImport(result)
+        }
+        .alert("提示", isPresented: $showStatusMessage) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text(statusMessage ?? "")
         }
         .alert("导入失败", isPresented: $showImportError) {
             Button("确定", role: .cancel) {}
@@ -86,36 +127,52 @@ struct FontManageView: View {
     
     @ViewBuilder
     private func fontRow(_ font: CustomFontService.FontInfo) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(font.managementDisplayName)
-                        .font(.themed(.body).weight(.semibold))
-                        .lineLimit(1)
+        let isSelected = readingSettings.fontFamily == font.postScriptName
+        Button {
+            readingSettings.fontFamily = font.postScriptName
+            refreshToken += 1
+            statusMessage = "已将阅读字体切换为「\(font.managementDisplayName)」"
+            showStatusMessage = true
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(font.managementDisplayName)
+                            .font(.themed(.body).weight(.semibold))
+                            .appThemeText(.primary)
+                            .lineLimit(1)
 
-                    Text(fontDetailText(font))
-                        .font(.themed(.caption))
-                        .appThemeText(.secondary)
-                        .lineLimit(1)
+                        Text(fontDetailText(font))
+                            .font(.themed(.caption))
+                            .appThemeText(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .foregroundColor(.accentColor)
+                    } else {
+                        let usages = fontService.fontUsageDescriptions(font.postScriptName)
+                        if !usages.isEmpty {
+                            Text(usages.joined(separator: " · "))
+                                .font(.themed(.caption))
+                                .appThemeText(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
-
-                Spacer()
-
-                let usages = fontService.fontUsageDescriptions(font.postScriptName)
-                if !usages.isEmpty {
-                    Text(usages.joined(separator: " · "))
-                        .font(.themed(.caption))
-                        .appThemeText(.secondary)
-                        .lineLimit(1)
-                }
+                
+                Text("落霞与孤鹜齐飞 秋水共长天一色 ABCDabcd1234")
+                    .font(.custom(font.postScriptName, size: 15))
+                    .appThemeText(.secondary)
+                    .lineLimit(1)
             }
-            
-            Text("落霞与孤鹜齐飞 秋水共长天一色 ABCDabcd1234")
-                .font(.custom(font.postScriptName, size: 15))
-                .appThemeText(.secondary)
-                .lineLimit(1)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 2)
+        .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
                 confirmDelete(font)
@@ -123,6 +180,20 @@ struct FontManageView: View {
                 Label("删除", systemImage: "trash")
             }
         }
+    }
+
+    private func scanLocalFonts() {
+        let result = fontService.scanDocumentsForFonts()
+        if result.imported > 0 {
+            if let last = result.lastFont {
+                readingSettings.fontFamily = last.postScriptName
+            }
+            statusMessage = "已导入 \(result.imported) 个字体文件"
+        } else {
+            statusMessage = "未在「文件 → 我的 iPhone → Leaflow」中找到新字体文件（支持 .ttf / .otf / .ttc）。"
+        }
+        refreshToken += 1
+        showStatusMessage = true
     }
 
     private func fontDetailText(_ font: CustomFontService.FontInfo) -> String {

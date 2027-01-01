@@ -100,16 +100,28 @@ struct FontPickerView: View {
                 } label: {
                     Label("导入字体文件", systemImage: "plus.circle")
                 }
+
+                Button {
+                    let result = fontService.scanDocumentsForFonts()
+                    if let last = result.lastFont {
+                        selectedFont = last.postScriptName
+                    } else if result.imported == 0 {
+                        importError = "未在「文件 → 我的 iPhone → Leaflow」中找到可导入的新字体文件（.ttf / .otf / .ttc）。"
+                        showImportError = true
+                    }
+                } label: {
+                    Label("扫描「文件」App 中的字体", systemImage: "folder.badge.plus")
+                }
             } header: {
                 Text("自定义字体")
             } footer: {
-                Text("支持 .ttf、.otf、.ttc 格式的字体文件")
+                Text("支持 .ttf、.otf、.ttc 格式；也可将字体放入「文件 → 我的 iPhone → Leaflow」后点击扫描导入。")
                     .font(.caption)
             }
         }
         .glassSettingsListStyle()
         .navigationTitle("选择字体")
-        .copiedFileImporter(
+        .fileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: CustomFontService.supportedImportContentTypes,
             allowsMultipleSelection: false
@@ -163,7 +175,9 @@ struct FontPickerView: View {
                         .foregroundColor(.accentColor)
                 }
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .appThemeText(.primary)
     }
 }

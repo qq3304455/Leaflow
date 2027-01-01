@@ -265,8 +265,8 @@ struct LeaflowApp: App {
             return
         }
 
-        // 处理字体文件（.ttf / .otf / .ttc）
-        let fontExtensions = ["ttf", "otf", "ttc"]
+        // 处理字体文件（.ttf / .otf / .ttc / .otc / .woff / .woff2）
+        let fontExtensions = ["ttf", "otf", "ttc", "otc", "woff", "woff2"]
         if fontExtensions.contains(url.pathExtension.lowercased()) {
             let result = CustomFontService.shared.importFont(from: url)
             switch result {
