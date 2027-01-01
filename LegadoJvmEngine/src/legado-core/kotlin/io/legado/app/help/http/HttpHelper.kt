@@ -101,9 +101,9 @@ val okHttpClient: OkHttpClient by lazy {
             createBoundedOkHttpDispatcher(
                 threadName = "OkHttp-Interactive",
                 coreThreads = 2,
-                maxThreads = 8,
-                maxRequests = 12,
-                maxRequestsPerHost = 4
+                maxThreads = 16,
+                maxRequests = 32,
+                maxRequestsPerHost = 12
             )
         )
         .connectTimeout(15, TimeUnit.SECONDS)

@@ -93,6 +93,7 @@ private struct BookshelfDisplayItem: Identifiable {
 struct BookshelfView: View {
     @Environment(BookService.self) private var bookService
     @Environment(LocalBookService.self) private var localBookService
+    @Environment(SourceService.self) private var sourceService
     @Environment(ChapterCacheService.self) private var chapterCache
     @Environment(\.colorScheme) private var colorScheme
     @State private var vm = BookshelfViewModel()
@@ -170,7 +171,8 @@ struct BookshelfView: View {
                     CacheDownloadManager.shared.startBatch(
                         books: bookService.bookshelf,
                         bookService: bookService,
-                        chapterCache: chapterCache
+                        chapterCache: chapterCache,
+                        sourceLookup: { sourceService.getSource(byUrl: $0) }
                     )
                 }
             } message: {
@@ -819,8 +821,8 @@ struct BookshelfView: View {
 
                 HStack(spacing: 8) {
                     Text(downloader.isBatchDownloading
-                         ? "缓存 \(downloader.batchBookIndex)/\(downloader.batchBookCount)：\(downloader.activeBookName ?? "")"
-                         : "缓存：\(downloader.activeBookName ?? "")")
+                         ? "缓存 \(downloader.batchBookIndex)/\(downloader.batchBookCount)（\(downloader.activeConcurrency)并发）：\(downloader.activeBookName ?? "")"
+                         : "缓存（\(downloader.activeConcurrency)并发）：\(downloader.activeBookName ?? "")")
                         .font(.themed(size: 12, weight: .medium))
                         .appThemeText(.primary)
                         .lineLimit(1)

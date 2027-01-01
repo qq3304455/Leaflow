@@ -257,6 +257,7 @@ nonisolated enum LegadoIO {
     static let interactiveMaxThreads = 4
     static let batchMaxThreads = 2
     static let mediaMaxThreads = 2
+    static let cacheMaxThreads = 8
     static let reentrantMaxThreads = 4
 
     /// Logical batch coroutine concurrency setting (1...16); NEVER resizes Swift OS thread pools.
@@ -267,6 +268,7 @@ nonisolated enum LegadoIO {
     private static let interactivePermitGate = AsyncPermitGate(maxConcurrent: interactiveMaxThreads)
     private static let batchPermitGate = AsyncPermitGate(maxConcurrent: batchMaxThreads)
     private static let mediaPermitGate = AsyncPermitGate(maxConcurrent: mediaMaxThreads)
+    private static let cachePermitGate = AsyncPermitGate(maxConcurrent: cacheMaxThreads)
 
     /// Fixed-budget interactive lane for reader / TOC / book info / login (max 4 OS threads).
     private static let interactiveOperationQueue: OperationQueue = {
@@ -292,6 +294,15 @@ nonisolated enum LegadoIO {
         q.name = "com.leaflow.legado.media"
         q.qualityOfService = .utility
         q.maxConcurrentOperationCount = mediaMaxThreads
+        return q
+    }()
+
+    /// Fixed-budget offline chapter cache lane (max 8 OS threads, `.utility`). Isolated from foreground reading.
+    private static let cacheOperationQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.leaflow.legado.cache"
+        q.qualityOfService = .utility
+        q.maxConcurrentOperationCount = cacheMaxThreads
         return q
     }()
 
@@ -407,6 +418,21 @@ nonisolated enum LegadoIO {
         return try await runTracked(
             on: mediaOperationQueue,
             onExit: { Task { await mediaPermitGate.release() } },
+            timeout: timeout,
+            operation
+        )
+    }
+
+    /// Offline cache lane execution (max 8 OS threads, `.utility`). Isolated from foreground reading.
+    static func runCache<T: Sendable>(
+        timeout: TimeInterval? = nil,
+        _ operation: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        await LegadoCoreEngineRuntime.ensureBooted()
+        try await cachePermitGate.acquire()
+        return try await runTracked(
+            on: cacheOperationQueue,
+            onExit: { Task { await cachePermitGate.release() } },
             timeout: timeout,
             operation
         )

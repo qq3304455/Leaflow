@@ -6,10 +6,14 @@ extension SourceService {
 
     private func runTimed<T: Sendable>(
         context: String,
+        useCacheLane: Bool = false,
         operation: @escaping @Sendable () throws -> T
     ) async -> T? {
         do {
             let timeout = ReadingSettings.shared.parsingTimeout
+            if useCacheLane {
+                return try await LegadoIO.runCache(timeout: timeout, operation)
+            }
             return try await LegadoIO.run(timeout: timeout, operation)
         } catch where isCancellationError(error) {
             return nil
@@ -70,12 +74,13 @@ extension SourceService {
         nextChapterUrl: String? = nil,
         type: Int = 0,
         needRefresh: Bool = false,
-        rawImageMode: Bool = false
+        rawImageMode: Bool = false,
+        useCacheLane: Bool = false
     ) async -> ChapterContent? {
         if chapter.isVolumeHeader {
             return ChapterContent(content: chapter.updateTime ?? "")
         }
-        let content: ChapterContent? = await runTimed(context: "getChapterContent 失败: \(chapter.name)") {
+        let content: ChapterContent? = await runTimed(context: "getChapterContent 失败: \(chapter.name)", useCacheLane: useCacheLane) {
             try LegadoWebBookClient.getChapterContent(
                 source: source,
                 book: book,

@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - 缓存下载管理器（独立于视图生命周期，关闭半屏后继续缓存）
 
-struct CacheDownloadRequest {
+struct CacheDownloadRequest: Sendable {
     let sourceUrl: String
     let bookUrl: String
     let bookName: String
@@ -54,7 +54,8 @@ extension BookService: CacheDownloadBookProviding {
             index: index,
             bookName: request.bookName,
             needRefresh: needRefresh,
-            knownChapters: knownChapters
+            knownChapters: knownChapters,
+            useCacheLane: true
         )
     }
 }
@@ -91,6 +92,7 @@ final class CacheDownloadManager {
     private(set) var batchBookCount: Int = 0
     private(set) var progress: Int = 0
     private(set) var total: Int = 0
+    private(set) var activeConcurrency: Int = 1
     private(set) var failedChapterCount: Int = 0
     private(set) var lastSummaryMessage: String?
     private var task: Task<Void, Never>?
@@ -100,19 +102,42 @@ final class CacheDownloadManager {
         lastSummaryMessage = nil
     }
 
+    /// 根据书源 `concurrentRate` 自动选择安全并发数（无限制默认 8 并发，运行在独立缓存通道，不阻塞前台阅读；限流书源自动降回串行或对应并发）。
+    static func recommendedConcurrency(for source: BookSource?) -> Int {
+        guard let raw = source?.concurrentRate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw != "0" else {
+            return 8
+        }
+        if let slash = raw.firstIndex(of: "/"),
+           let allowed = Int(raw[..<slash].trimmingCharacters(in: .whitespaces)),
+           allowed >= 2 {
+            return min(allowed, 8)
+        }
+        return 1
+    }
+
     func start(
         book: Book,
         bookService: BookService,
         chapterCache: ChapterCacheService,
+        source: BookSource? = nil,
         fromStart: Bool = true
     ) {
-        start(book: book, bookProvider: bookService, cacheStore: chapterCache, fromStart: fromStart)
+        start(
+            book: book,
+            bookProvider: bookService,
+            cacheStore: chapterCache,
+            maxConcurrency: Self.recommendedConcurrency(for: source),
+            fromStart: fromStart
+        )
     }
 
     func start(
         book: Book,
         bookProvider: CacheDownloadBookProviding,
         cacheStore: CacheDownloadStoring,
+        maxConcurrency: Int = 8,
         fromStart: Bool = false
     ) {
         guard let sourceUrl = book.bookSourceUrl, !sourceUrl.isEmpty, !isDownloading else { return }
@@ -144,6 +169,7 @@ final class CacheDownloadManager {
                 request: request,
                 cacheKey: cacheKey,
                 startChapterIndex: startChapterIndex,
+                maxConcurrency: maxConcurrency,
                 bookProvider: bookProvider,
                 cacheStore: cacheStore
             )
@@ -168,15 +194,22 @@ final class CacheDownloadManager {
     func startBatch(
         books: [Book],
         bookService: BookService,
-        chapterCache: ChapterCacheService
+        chapterCache: ChapterCacheService,
+        sourceLookup: ((String) -> BookSource?)? = nil
     ) {
-        startBatch(books: books, bookProvider: bookService, cacheStore: chapterCache)
+        startBatch(
+            books: books,
+            bookProvider: bookService,
+            cacheStore: chapterCache,
+            sourceLookup: sourceLookup
+        )
     }
 
     func startBatch(
         books: [Book],
         bookProvider: CacheDownloadBookProviding,
-        cacheStore: CacheDownloadStoring
+        cacheStore: CacheDownloadStoring,
+        sourceLookup: ((String) -> BookSource?)? = nil
     ) {
         guard !isDownloading else { return }
         let eligibleBooks = books.filter {
@@ -221,10 +254,12 @@ final class CacheDownloadManager {
                     bookUrl: book.bookUrl,
                     bookName: book.bookname
                 )
+                let bookConcurrency = Self.recommendedConcurrency(for: sourceLookup?(sourceUrl))
                 let outcome = await downloadSingleBook(
                     request: request,
                     cacheKey: cacheKey,
                     startChapterIndex: 0,
+                    maxConcurrency: bookConcurrency,
                     bookProvider: bookProvider,
                     cacheStore: cacheStore
                 )
@@ -258,6 +293,7 @@ final class CacheDownloadManager {
         request: CacheDownloadRequest,
         cacheKey: String,
         startChapterIndex: Int,
+        maxConcurrency: Int,
         bookProvider: CacheDownloadBookProviding,
         cacheStore: CacheDownloadStoring
     ) async -> (cached: Int, failed: Int, totalChapters: Int) {
@@ -277,44 +313,75 @@ final class CacheDownloadManager {
 
         let currentIndex = max(0, min(startChapterIndex, chapterCount - 1))
         let orderedIndices = Array(currentIndex..<chapterCount) + Array(0..<currentIndex)
+        var uncachedIndices: [Int] = []
+        uncachedIndices.reserveCapacity(chapterCount)
         var completedCount = 0
         var cachedCount = 0
         var bookFailed = 0
 
         for i in orderedIndices {
-            guard !Task.isCancelled else { break }
-
             if cacheStore.isChapterCached(bookUrl: cacheKey, chapterIndex: i) {
                 completedCount += 1
                 cachedCount += 1
-                progress = completedCount
-                continue
-            }
-
-            let content = await bookProvider.getChapterContent(
-                for: request,
-                index: i,
-                knownChapters: chapters,
-                needRefresh: false
-            )
-
-            guard !Task.isCancelled else { break }
-
-            if let content, !content.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                cacheStore.saveChapterPayload(
-                    bookUrl: cacheKey,
-                    chapterIndex: i,
-                    content: content.content,
-                    comments: content.comments,
-                    readerAccessURL: content.readerAccessURL
-                )
-                cachedCount += 1
             } else {
-                bookFailed += 1
-                failedChapterCount += 1
+                uncachedIndices.append(i)
             }
-            completedCount += 1
-            progress = completedCount
+        }
+        progress = completedCount
+
+        guard !uncachedIndices.isEmpty, !Task.isCancelled else {
+            return (cachedCount, bookFailed, chapterCount)
+        }
+
+        let concurrency = max(1, min(maxConcurrency, 8))
+        activeConcurrency = concurrency
+        var nextCursor = 0
+        var inFlight = 0
+
+        await withTaskGroup(of: (index: Int, content: ChapterContent?).self) { group in
+            func enqueueNextIfPossible() {
+                while !Task.isCancelled && inFlight < concurrency && nextCursor < uncachedIndices.count {
+                    let chapterIndex = uncachedIndices[nextCursor]
+                    nextCursor += 1
+                    inFlight += 1
+                    group.addTask { @MainActor in
+                        let content = await bookProvider.getChapterContent(
+                            for: request,
+                            index: chapterIndex,
+                            knownChapters: chapters,
+                            needRefresh: false
+                        )
+                        return (chapterIndex, content)
+                    }
+                }
+            }
+
+            enqueueNextIfPossible()
+
+            while let result = await group.next() {
+                inFlight -= 1
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                if let content = result.content,
+                   !content.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    cacheStore.saveChapterPayload(
+                        bookUrl: cacheKey,
+                        chapterIndex: result.index,
+                        content: content.content,
+                        comments: content.comments,
+                        readerAccessURL: content.readerAccessURL
+                    )
+                    cachedCount += 1
+                } else {
+                    bookFailed += 1
+                    failedChapterCount += 1
+                }
+                completedCount += 1
+                progress = completedCount
+                enqueueNextIfPossible()
+            }
         }
 
         return (cachedCount, bookFailed, chapterCount)
@@ -831,8 +898,8 @@ struct BookActionSheetView: View {
 
                     HStack {
                         Text(downloader.isBatchDownloading
-                             ? "正在批量缓存（\(downloader.batchBookIndex)/\(downloader.batchBookCount)）…"
-                             : "正在缓存到本地…")
+                             ? "正在批量缓存（\(downloader.batchBookIndex)/\(downloader.batchBookCount) · \(downloader.activeConcurrency)并发）…"
+                             : "正在缓存到本地（\(downloader.activeConcurrency)并发）…")
                             .font(.themed(size: 13))
                             .appThemeText(.secondary)
                         Spacer()
@@ -1051,6 +1118,7 @@ struct BookActionSheetView: View {
             book: latestBook,
             bookService: bookService,
             chapterCache: chapterCache,
+            source: bookSource,
             fromStart: fromStart
         )
     }

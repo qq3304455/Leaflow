@@ -431,7 +431,8 @@ class BookService {
         type: Int = 0,
         needRefresh: Bool = false,
         rawImageMode: Bool = false,
-        knownChapters: [Chapter]? = nil
+        knownChapters: [Chapter]? = nil,
+        useCacheLane: Bool = false
     ) async -> ChapterContent? {
         var book = storedBook(bookSourceUrl: bookSourceUrl, bookUrl: bookUrl)
             ?? Book(bookUrl: bookUrl, bookname: bookName, bookSourceUrl: bookSourceUrl)
@@ -440,7 +441,8 @@ class BookService {
         }
         return await getChapterContentInternal(
             bookSourceUrl: bookSourceUrl, book: book, index: index,
-            type: type, needRefresh: needRefresh, rawImageMode: rawImageMode, knownChapters: knownChapters
+            type: type, needRefresh: needRefresh, rawImageMode: rawImageMode,
+            knownChapters: knownChapters, useCacheLane: useCacheLane
         )
     }
 
@@ -451,7 +453,8 @@ class BookService {
         type: Int = 0,
         needRefresh: Bool = false,
         rawImageMode: Bool = false,
-        knownChapters: [Chapter]? = nil
+        knownChapters: [Chapter]? = nil,
+        useCacheLane: Bool = false
     ) async -> ChapterContent? {
         guard let bookSourceUrl = book.bookSourceUrl else { return nil }
         var effectiveBook = book
@@ -460,7 +463,8 @@ class BookService {
         }
         return await getChapterContentInternal(
             bookSourceUrl: bookSourceUrl, book: effectiveBook, index: index,
-            type: type, needRefresh: needRefresh, rawImageMode: rawImageMode, knownChapters: knownChapters
+            type: type, needRefresh: needRefresh, rawImageMode: rawImageMode,
+            knownChapters: knownChapters, useCacheLane: useCacheLane
         )
     }
 
@@ -471,7 +475,8 @@ class BookService {
         type: Int = 0,
         needRefresh: Bool = false,
         rawImageMode: Bool = false,
-        knownChapters: [Chapter]? = nil
+        knownChapters: [Chapter]? = nil,
+        useCacheLane: Bool = false
     ) async -> ChapterContent? {
         guard let source = sourceService.getSource(byUrl: bookSourceUrl) else { return nil }
         let chaptersForContent: [Chapter]?
@@ -486,7 +491,8 @@ class BookService {
         return await sourceService.getChapterContent(
             source: source, book: book, chapter: chapter,
             nextChapterUrl: nextChapterUrl, type: type,
-            needRefresh: needRefresh, rawImageMode: rawImageMode
+            needRefresh: needRefresh, rawImageMode: rawImageMode,
+            useCacheLane: useCacheLane
         )
     }
 

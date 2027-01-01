@@ -39,8 +39,8 @@ workflows:
 
       - name: Install GNU Build Tools via Homebrew
         script: |
-          if [ -f "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework/.leaflow_build_v6" ]; then
-            echo ">>> Cached LegadoCoreEngine.xcframework (.leaflow_build_v6) found; skipping GNU build tools install."
+          if [ -f "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework/.leaflow_build_v7" ]; then
+            echo ">>> Cached LegadoCoreEngine.xcframework (.leaflow_build_v7) found; skipping GNU build tools install."
             exit 0
           fi
           brew list autoconf >/dev/null 2>&1 || brew install autoconf
@@ -66,7 +66,7 @@ workflows:
             export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
           fi
           export JAVA_HOME_21="$JAVA_HOME"
-          if [ ! -f "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework/.leaflow_build_v6" ]; then
+          if [ ! -f "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework/.leaflow_build_v7" ]; then
             rm -rf "LegadoJvmEngine/dist/LegadoCoreEngine.xcframework"
             bash OpenJdkMobile/scripts/setup_toolchain.sh
             bash OpenJdkMobile/scripts/build_openjdk_ios.sh host
