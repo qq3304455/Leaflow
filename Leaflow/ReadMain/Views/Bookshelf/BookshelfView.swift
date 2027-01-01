@@ -93,6 +93,7 @@ private struct BookshelfDisplayItem: Identifiable {
 struct BookshelfView: View {
     @Environment(BookService.self) private var bookService
     @Environment(LocalBookService.self) private var localBookService
+    @Environment(ChapterCacheService.self) private var chapterCache
     @Environment(\.colorScheme) private var colorScheme
     @State private var vm = BookshelfViewModel()
     @Bindable private var themeManager = AppThemeManager.shared
@@ -113,6 +114,7 @@ struct BookshelfView: View {
     @State private var pendingImportFiles: [CopiedImportFile] = []
     @State private var showMultiImportChoice = false
     @State private var searchText = ""
+    @State private var showBatchCacheConfirm = false
     @Environment(TabSelection.self) private var tabSelection
 
     private var resolvedGridColumnCount: Int {
@@ -159,6 +161,22 @@ struct BookshelfView: View {
     var body: some View {
         NavigationStack {
             bookshelfChrome
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                cacheDownloadBanner
+            }
+            .alert("缓存全部书籍到本地", isPresented: $showBatchCacheConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("开始缓存") {
+                    CacheDownloadManager.shared.startBatch(
+                        books: bookService.bookshelf,
+                        bookService: bookService,
+                        chapterCache: chapterCache
+                    )
+                }
+            } message: {
+                let count = bookService.bookshelf.filter { !($0.bookSourceUrl?.isEmpty ?? true) }.count
+                Text("将按顺序缓存书架上全部 \(count) 本网络书籍的所有章节（自动跳过已缓存章节）。期间可正常浏览或随时取消。")
+            }
             .background { ColorMixedBackground(tabPage: .bookshelf).ignoresSafeArea() }
             .bookshelfPresentations(
                 vm: vm,
@@ -257,6 +275,15 @@ struct BookshelfView: View {
                 Label("导入书籍", systemImage: "plus")
             }
 
+            if !bookService.bookshelf.isEmpty {
+                Button {
+                    showBatchCacheConfirm = true
+                } label: {
+                    Label("缓存全部书籍到本地", systemImage: "arrow.down.circle")
+                }
+                .disabled(CacheDownloadManager.shared.isDownloading)
+            }
+
             if showGroupFilter {
                 Divider()
 
@@ -292,6 +319,14 @@ struct BookshelfView: View {
 
             Button(action: { isGridMode.toggle() }) {
                 Image(systemName: isGridMode ? "list.bullet" : "square.grid.2x2")
+            }
+
+            if !bookService.bookshelf.isEmpty {
+                Button(action: { showBatchCacheConfirm = true }) {
+                    Image(systemName: "arrow.down.circle")
+                }
+                .disabled(CacheDownloadManager.shared.isDownloading)
+                .accessibilityLabel("缓存全部书籍到本地")
             }
 
             Button(action: { showingImport = true }) {
@@ -768,6 +803,71 @@ struct BookshelfView: View {
 
     private func deleteBook(_ book: Book) {
         vm.deleteBook(book)
+    }
+
+    @ViewBuilder
+    private var cacheDownloadBanner: some View {
+        let downloader = CacheDownloadManager.shared
+        if downloader.isDownloading {
+            VStack(spacing: 6) {
+                ProgressView(
+                    value: Double(downloader.progress),
+                    total: Double(max(downloader.total, 1))
+                )
+                .progressViewStyle(.linear)
+                .tint(.accentColor)
+
+                HStack(spacing: 8) {
+                    Text(downloader.isBatchDownloading
+                         ? "缓存 \(downloader.batchBookIndex)/\(downloader.batchBookCount)：\(downloader.activeBookName ?? "")"
+                         : "缓存：\(downloader.activeBookName ?? "")")
+                        .font(.themed(size: 12, weight: .medium))
+                        .appThemeText(.primary)
+                        .lineLimit(1)
+
+                    Spacer()
+
+                    Text(downloader.failedChapterCount > 0
+                         ? "\(downloader.progress)/\(downloader.total)（失败\(downloader.failedChapterCount)）"
+                         : "\(downloader.progress)/\(downloader.total)")
+                        .font(.themed(size: 12))
+                        .appThemeText(.secondary)
+                        .monospacedDigit()
+
+                    Button("取消") {
+                        downloader.cancel()
+                    }
+                    .font(.themed(size: 12, weight: .semibold))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+        } else if let summary = downloader.lastSummaryMessage {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundColor(.accentColor)
+                Text(summary)
+                    .font(.themed(size: 12))
+                    .appThemeText(.primary)
+                    .lineLimit(2)
+                Spacer()
+                Button {
+                    downloader.clearSummary()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .appThemeText(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+        }
     }
 }
 

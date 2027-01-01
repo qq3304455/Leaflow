@@ -66,105 +66,340 @@ extension ChapterCacheService: CacheDownloadStoring { }
 final class CacheDownloadManager {
     static let shared = CacheDownloadManager()
 
+    enum ExportLocalError: LocalizedError {
+        case noCachedChapters
+        case writeFailed(String)
+        case importFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .noCachedChapters:
+                return "当前还没有已缓存的章节，请先点击“缓存”下载到本地后再导出。"
+            case .writeFailed(let detail):
+                return "生成本地 TXT 文件失败：\(detail)"
+            case .importFailed:
+                return "导入到本地书架失败，请稍后重试。"
+            }
+        }
+    }
+
     private(set) var activeBookKey: String?
+    private(set) var activeBookName: String?
     private(set) var isDownloading = false
+    private(set) var isBatchDownloading = false
+    private(set) var batchBookIndex: Int = 0
+    private(set) var batchBookCount: Int = 0
     private(set) var progress: Int = 0
     private(set) var total: Int = 0
+    private(set) var failedChapterCount: Int = 0
+    private(set) var lastSummaryMessage: String?
     private var task: Task<Void, Never>?
+    private var runGeneration: UInt64 = 0
+
+    func clearSummary() {
+        lastSummaryMessage = nil
+    }
 
     func start(
         book: Book,
         bookService: BookService,
-        chapterCache: ChapterCacheService
+        chapterCache: ChapterCacheService,
+        fromStart: Bool = true
     ) {
-        start(book: book, bookProvider: bookService, cacheStore: chapterCache)
+        start(book: book, bookProvider: bookService, cacheStore: chapterCache, fromStart: fromStart)
     }
 
     func start(
         book: Book,
         bookProvider: CacheDownloadBookProviding,
-        cacheStore: CacheDownloadStoring
+        cacheStore: CacheDownloadStoring,
+        fromStart: Bool = false
     ) {
-        guard let sourceUrl = book.bookSourceUrl, !isDownloading else { return }
+        guard let sourceUrl = book.bookSourceUrl, !sourceUrl.isEmpty, !isDownloading else { return }
 
         task?.cancel()
+        runGeneration &+= 1
+        let myGeneration = runGeneration
         isDownloading = true
+        isBatchDownloading = false
+        batchBookIndex = 1
+        batchBookCount = 1
         progress = 0
         total = 0
+        failedChapterCount = 0
+        lastSummaryMessage = nil
         let cacheKey = book.chapterCacheKey
         activeBookKey = cacheKey
+        activeBookName = book.bookname
 
+        let startChapterIndex = fromStart ? 0 : (book.durChapterIndex ?? 0)
         let request = CacheDownloadRequest(
             sourceUrl: sourceUrl,
             bookUrl: book.bookUrl,
             bookName: book.bookname
         )
-        let startChapterIndex = book.durChapterIndex ?? 0
 
         task = Task {
-            let chapterList: [Chapter]?
-            if let cached = await cacheStore.getChapterList(bookUrl: cacheKey) {
-                chapterList = cached
-            } else {
-                chapterList = await bookProvider.getChapterList(for: request)
-            }
-
-            guard let chapters = chapterList, !chapters.isEmpty else {
-                isDownloading = false
-                return
-            }
-
-            let chapterCount = chapters.count
-            total = chapterCount
-
-            // 从当前阅读进度开始，先缓存当前及之后章节，再回头缓存之前的
-            let currentIndex = max(0, min(startChapterIndex, chapterCount - 1))
-            let orderedIndices = Array(currentIndex..<chapterCount) + Array(0..<currentIndex)
-            var completedCount = 0
-
-            for i in orderedIndices {
-                guard !Task.isCancelled else { break }
-
-                // 跳过已缓存的章节
-                if cacheStore.isChapterCached(bookUrl: cacheKey, chapterIndex: i) {
-                    completedCount += 1
-                    progress = completedCount
-                    continue
-                }
-
-                let content = await bookProvider.getChapterContent(
-                    for: request,
-                    index: i,
-                    knownChapters: chapters,
-                    needRefresh: false
-                )
-
-                guard !Task.isCancelled else { break }
-
-                if let content {
-                    cacheStore.saveChapterPayload(
-                        bookUrl: cacheKey,
-                        chapterIndex: i,
-                        content: content.content,
-                        comments: content.comments,
-                        readerAccessURL: content.readerAccessURL
-                    )
-                }
-                completedCount += 1
-                progress = completedCount
-            }
-
+            let outcome = await downloadSingleBook(
+                request: request,
+                cacheKey: cacheKey,
+                startChapterIndex: startChapterIndex,
+                bookProvider: bookProvider,
+                cacheStore: cacheStore
+            )
+            let wasCancelled = Task.isCancelled
+            guard runGeneration == myGeneration else { return }
             isDownloading = false
-            if Task.isCancelled {
-                activeBookKey = nil
+            isBatchDownloading = false
+            activeBookKey = nil
+            activeBookName = nil
+            if wasCancelled {
+                lastSummaryMessage = "已取消《\(book.bookname)》缓存"
+            } else if outcome.totalChapters == 0 {
+                lastSummaryMessage = "《\(book.bookname)》获取目录失败"
+            } else if outcome.failed > 0 {
+                lastSummaryMessage = "《\(book.bookname)》已缓存 \(outcome.cached)/\(outcome.totalChapters) 章，失败 \(outcome.failed) 章"
+            } else {
+                lastSummaryMessage = "《\(book.bookname)》已全部缓存到本地（共 \(outcome.totalChapters) 章）"
             }
         }
     }
 
-    func cancel() {
+    func startBatch(
+        books: [Book],
+        bookService: BookService,
+        chapterCache: ChapterCacheService
+    ) {
+        startBatch(books: books, bookProvider: bookService, cacheStore: chapterCache)
+    }
+
+    func startBatch(
+        books: [Book],
+        bookProvider: CacheDownloadBookProviding,
+        cacheStore: CacheDownloadStoring
+    ) {
+        guard !isDownloading else { return }
+        let eligibleBooks = books.filter {
+            guard let url = $0.bookSourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+            return !url.isEmpty
+        }
+        guard !eligibleBooks.isEmpty else {
+            lastSummaryMessage = "书架上没有可缓存的网络书籍"
+            return
+        }
+
         task?.cancel()
+        runGeneration &+= 1
+        let myGeneration = runGeneration
+        isDownloading = true
+        isBatchDownloading = true
+        batchBookIndex = 0
+        batchBookCount = eligibleBooks.count
+        progress = 0
+        total = 0
+        failedChapterCount = 0
+        lastSummaryMessage = nil
+
+        task = Task {
+            var completedBooks = 0
+            var totalFailedChapters = 0
+            var totalCachedChapters = 0
+            var failedDirectoryBooks = 0
+
+            for (offset, book) in eligibleBooks.enumerated() {
+                guard !Task.isCancelled else { break }
+                guard let sourceUrl = book.bookSourceUrl else { continue }
+                let cacheKey = book.chapterCacheKey
+                batchBookIndex = offset + 1
+                activeBookKey = cacheKey
+                activeBookName = book.bookname
+                progress = 0
+                total = 0
+
+                let request = CacheDownloadRequest(
+                    sourceUrl: sourceUrl,
+                    bookUrl: book.bookUrl,
+                    bookName: book.bookname
+                )
+                let outcome = await downloadSingleBook(
+                    request: request,
+                    cacheKey: cacheKey,
+                    startChapterIndex: 0,
+                    bookProvider: bookProvider,
+                    cacheStore: cacheStore
+                )
+                if Task.isCancelled { break }
+                if outcome.totalChapters == 0 {
+                    failedDirectoryBooks += 1
+                } else {
+                    completedBooks += 1
+                    totalCachedChapters += outcome.cached
+                    totalFailedChapters += outcome.failed
+                }
+            }
+
+            let wasCancelled = Task.isCancelled
+            guard runGeneration == myGeneration else { return }
+            isDownloading = false
+            isBatchDownloading = false
+            activeBookKey = nil
+            activeBookName = nil
+            if wasCancelled {
+                lastSummaryMessage = "已取消批量缓存（已完成 \(completedBooks)/\(eligibleBooks.count) 本）"
+            } else if failedDirectoryBooks > 0 || totalFailedChapters > 0 {
+                lastSummaryMessage = "缓存完成：\(completedBooks)/\(eligibleBooks.count) 本（\(totalCachedChapters) 章），目录失败 \(failedDirectoryBooks) 本，章节失败 \(totalFailedChapters) 章"
+            } else {
+                lastSummaryMessage = "全部 \(completedBooks) 本书已缓存到本地（共 \(totalCachedChapters) 章）"
+            }
+        }
+    }
+
+    private func downloadSingleBook(
+        request: CacheDownloadRequest,
+        cacheKey: String,
+        startChapterIndex: Int,
+        bookProvider: CacheDownloadBookProviding,
+        cacheStore: CacheDownloadStoring
+    ) async -> (cached: Int, failed: Int, totalChapters: Int) {
+        let chapterList: [Chapter]?
+        if let cached = await cacheStore.getChapterList(bookUrl: cacheKey), !cached.isEmpty {
+            chapterList = cached
+        } else {
+            chapterList = await bookProvider.getChapterList(for: request)
+        }
+
+        guard let chapters = chapterList, !chapters.isEmpty else {
+            return (0, 0, 0)
+        }
+
+        let chapterCount = chapters.count
+        total = chapterCount
+
+        let currentIndex = max(0, min(startChapterIndex, chapterCount - 1))
+        let orderedIndices = Array(currentIndex..<chapterCount) + Array(0..<currentIndex)
+        var completedCount = 0
+        var cachedCount = 0
+        var bookFailed = 0
+
+        for i in orderedIndices {
+            guard !Task.isCancelled else { break }
+
+            if cacheStore.isChapterCached(bookUrl: cacheKey, chapterIndex: i) {
+                completedCount += 1
+                cachedCount += 1
+                progress = completedCount
+                continue
+            }
+
+            let content = await bookProvider.getChapterContent(
+                for: request,
+                index: i,
+                knownChapters: chapters,
+                needRefresh: false
+            )
+
+            guard !Task.isCancelled else { break }
+
+            if let content, !content.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                cacheStore.saveChapterPayload(
+                    bookUrl: cacheKey,
+                    chapterIndex: i,
+                    content: content.content,
+                    comments: content.comments,
+                    readerAccessURL: content.readerAccessURL
+                )
+                cachedCount += 1
+            } else {
+                bookFailed += 1
+                failedChapterCount += 1
+            }
+            completedCount += 1
+            progress = completedCount
+        }
+
+        return (cachedCount, bookFailed, chapterCount)
+    }
+
+    /// 将已缓存章节合并为标准 UTF-8 `.txt` 文件并永久导入到本地书架（`Documents` 目录，不受系统清理 `Caches` 影响）。
+    func exportToLocalTxt(
+        book: Book,
+        chapterCache: ChapterCacheService,
+        localBookService: LocalBookService
+    ) async -> Result<(exported: Int, total: Int), ExportLocalError> {
+        await chapterCache.flushPendingWrites()
+        let cacheKey = book.chapterCacheKey
+        guard let chapters = await chapterCache.getChapterList(bookUrl: cacheKey), !chapters.isEmpty else {
+            return .failure(.noCachedChapters)
+        }
+
+        var parts: [String] = []
+        parts.reserveCapacity(chapters.count + 2)
+        parts.append(book.bookname)
+        if let author = book.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
+            parts.append("作者：\(author)")
+        }
+
+        var exportedCount = 0
+        for (index, chapter) in chapters.enumerated() {
+            guard let raw = await chapterCache.getChapterContent(bookUrl: cacheKey, chapterIndex: index) else {
+                continue
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let heading = chapter.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !heading.isEmpty {
+                parts.append("\n\n\(heading)\n\n\(trimmed)")
+            } else {
+                parts.append("\n\n第\(index + 1)章\n\n\(trimmed)")
+            }
+            exportedCount += 1
+        }
+
+        guard exportedCount > 0 else {
+            return .failure(.noCachedChapters)
+        }
+
+        let safeBaseName = sanitizeFileName(book.bookname)
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(safeBaseName)-\(UUID().uuidString.prefix(8)).txt")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        do {
+            let fullText = parts.joined(separator: "\n")
+            try fullText.write(to: tempURL, atomically: true, encoding: .utf8)
+        } catch {
+            return .failure(.writeFailed(error.localizedDescription))
+        }
+
+        guard await localBookService.importBook(
+            from: tempURL,
+            title: book.bookname,
+            author: book.author,
+            coverData: nil,
+            chapterPattern: nil
+        ) != nil else {
+            return .failure(.importFailed)
+        }
+
+        return .success((exported: exportedCount, total: chapters.count))
+    }
+
+    private func sanitizeFileName(_ raw: String) -> String {
+        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n\t")
+        let cleaned = raw.components(separatedBy: forbidden).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let limited = String(cleaned.prefix(64))
+        return limited.isEmpty ? "LeaflowBook" : limited
+    }
+
+    func cancel() {
+        runGeneration &+= 1
+        task?.cancel()
+        task = nil
         isDownloading = false
+        isBatchDownloading = false
         activeBookKey = nil
+        activeBookName = nil
     }
 }
 
@@ -177,6 +412,7 @@ struct BookActionSheetView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(BookService.self) private var bookService
+    @Environment(LocalBookService.self) private var localBookService
     @Environment(SourceService.self) private var sourceService
     @Environment(ChapterCacheService.self) private var chapterCache
 
@@ -199,6 +435,9 @@ struct BookActionSheetView: View {
     @State private var showDeleteConfirm = false
     @State private var showClearCacheConfirm = false
     @State private var showDownloadAllConfirm = false
+    @State private var isExportingLocal = false
+    @State private var exportResultMessage: String?
+    @State private var showExportResult = false
     @State private var skipUpdate: Bool = false
     @State private var selectedBookType: Int = 0  // 0=文本 1=音频 2=漫画
     @State private var changeSourceCache = ChangeSourceCache()
@@ -324,12 +563,13 @@ struct BookActionSheetView: View {
         } message: {
             Text("将清除《\(book.bookname)》的目录和章节缓存，下次阅读时需重新加载")
         }
-        .alert("缓存", isPresented: $showDownloadAllConfirm) {
-            Button("取消", role: .cancel) {
-                CacheDownloadManager.shared.cancel()
+        .alert("缓存到本地", isPresented: $showDownloadAllConfirm) {
+            Button("取消", role: .cancel) { }
+            Button("从当前进度缓存") {
+                downloadAllChapters(fromStart: false)
             }
-            Button("开始") {
-                downloadAllChapters()
+            Button("从第 1 章缓存全部") {
+                downloadAllChapters(fromStart: true)
             }
         } message: {
             let total = chapterCache.getCachedSummary(bookUrl: book.chapterCacheKey)?.count ?? 0
@@ -337,10 +577,15 @@ struct BookActionSheetView: View {
             let remaining = max(0, total - cached)
             let startChapter = (latestBook.durChapterIndex ?? 0) + 1
             if total > 0 {
-                Text("从第 \(startChapter) 章开始，剩余 \(remaining)/\(total) 章未缓存。")
+                Text("共 \(total) 章，已缓存 \(cached) 章，剩余 \(remaining) 章未缓存（当前读到第 \(startChapter) 章）。自动跳过已缓存章节。")
             } else {
-                Text("将获取目录并逐章下载。可能需要较长时间。")
+                Text("将获取目录并逐章下载到本地缓存，自动跳过已缓存章节。")
             }
+        }
+        .alert("导出到本地书架", isPresented: $showExportResult) {
+            Button("确定", role: .cancel) { }
+        } message: {
+            Text(exportResultMessage ?? "")
         }
         .modifier(GlobalJSToastModifier())
         .onAppear {
@@ -573,8 +818,10 @@ struct BookActionSheetView: View {
     private var downloadAllSection: some View {
         let downloader = CacheDownloadManager.shared
         let isActive = downloader.activeBookKey == book.chapterCacheKey && downloader.isDownloading
+        let isBusyOther = downloader.isDownloading && !isActive
         let currentProgress = downloader.progress
         let currentTotal = downloader.total
+        let isTextBook = ReaderRouter.isTextBook(latestBook)
         return VStack(spacing: 0) {
             if isActive {
                 VStack(spacing: 8) {
@@ -583,11 +830,15 @@ struct BookActionSheetView: View {
                         .tint(.accentColor)
 
                     HStack {
-                        Text("正在缓存…")
+                        Text(downloader.isBatchDownloading
+                             ? "正在批量缓存（\(downloader.batchBookIndex)/\(downloader.batchBookCount)）…"
+                             : "正在缓存到本地…")
                             .font(.themed(size: 13))
                             .appThemeText(.secondary)
                         Spacer()
-                        Text("\(currentProgress)/\(currentTotal)")
+                        Text(downloader.failedChapterCount > 0
+                             ? "\(currentProgress)/\(currentTotal)（失败 \(downloader.failedChapterCount)）"
+                             : "\(currentProgress)/\(currentTotal)")
                             .font(.themed(size: 13, weight: .semibold))
                             .foregroundColor(.accentColor)
                             .monospacedDigit()
@@ -612,13 +863,17 @@ struct BookActionSheetView: View {
                             .foregroundColor(.accentColor)
                             .frame(width: 24)
 
-                        Text("缓存")
+                        Text("缓存全部到本地")
                             .font(.themed(.subheadline).weight(.medium))
                             .appThemeText(.primary)
 
                         Spacer()
 
-                        if let summary = chapterCache.getCachedSummary(bookUrl: book.chapterCacheKey), summary.count > 0 {
+                        if isBusyOther {
+                            Text("队列忙碌")
+                                .font(.themed(size: 12))
+                                .appThemeText(.secondary)
+                        } else if let summary = chapterCache.getCachedSummary(bookUrl: book.chapterCacheKey), summary.count > 0 {
                             let cached = chapterCache.getCachedChapterIndices(bookUrl: book.chapterCacheKey).count
                             Text(cached >= summary.count ? "已完成" : "已缓存 \(cached)/\(summary.count)")
                                 .font(.themed(size: 12))
@@ -634,6 +889,42 @@ struct BookActionSheetView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(isBusyOther)
+            }
+
+            if isTextBook {
+                Divider().padding(.leading, 46)
+                Button {
+                    exportCachedToLocalShelf()
+                } label: {
+                    HStack(spacing: 10) {
+                        if isExportingLocal {
+                            ProgressView()
+                                .scaleEffect(0.8)
+                                .frame(width: 24)
+                        } else {
+                            Image(systemName: "square.and.arrow.down.on.square")
+                                .font(.system(size: 15))
+                                .foregroundColor(.accentColor)
+                                .frame(width: 24)
+                        }
+
+                        Text(isExportingLocal ? "正在导出到本地书架…" : "导出已缓存章节到本地书架 (TXT)")
+                            .font(.themed(.subheadline).weight(.medium))
+                            .appThemeText(.primary)
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color(.systemGray3))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isExportingLocal)
             }
         }
         .glassListCardStyle()
@@ -753,14 +1044,40 @@ struct BookActionSheetView: View {
         chapterCache.clearCache(bookUrl: book.chapterCacheKey)
     }
 
-    // MARK: - 缓存（从当前进度开始逐章下载，关闭半屏后继续）
+    // MARK: - 缓存（支持从第 1 章缓存全部或从当前进度开始，关闭半屏后继续）
 
-    private func downloadAllChapters() {
+    private func downloadAllChapters(fromStart: Bool = true) {
         CacheDownloadManager.shared.start(
             book: latestBook,
             bookService: bookService,
-            chapterCache: chapterCache
+            chapterCache: chapterCache,
+            fromStart: fromStart
         )
+    }
+
+    private func exportCachedToLocalShelf() {
+        guard !isExportingLocal else { return }
+        isExportingLocal = true
+        let targetBook = latestBook
+        Task {
+            let result = await CacheDownloadManager.shared.exportToLocalTxt(
+                book: targetBook,
+                chapterCache: chapterCache,
+                localBookService: localBookService
+            )
+            isExportingLocal = false
+            switch result {
+            case .success(let info):
+                if info.exported < info.total {
+                    exportResultMessage = "已将《\(targetBook.bookname)》的 \(info.exported)/\(info.total) 章导出为本地 TXT 并加入本地书架（永久保存）。"
+                } else {
+                    exportResultMessage = "已将《\(targetBook.bookname)》全部 \(info.exported) 章导出为本地 TXT 并加入本地书架（永久保存）。"
+                }
+            case .failure(let error):
+                exportResultMessage = error.localizedDescription
+            }
+            showExportResult = true
+        }
     }
 
     // MARK: - 源变量编辑 Sheet
