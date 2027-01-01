@@ -340,24 +340,20 @@ final class CacheDownloadManager {
         var inFlight = 0
 
         await withTaskGroup(of: (index: Int, content: ChapterContent?).self) { group in
-            func enqueueNextIfPossible() {
-                while !Task.isCancelled && inFlight < concurrency && nextCursor < uncachedIndices.count {
-                    let chapterIndex = uncachedIndices[nextCursor]
-                    nextCursor += 1
-                    inFlight += 1
-                    group.addTask { @MainActor in
-                        let content = await provider.getChapterContent(
-                            for: request,
-                            index: chapterIndex,
-                            knownChapters: chapters,
-                            needRefresh: false
-                        )
-                        return (chapterIndex, content)
-                    }
+            while !Task.isCancelled && inFlight < concurrency && nextCursor < uncachedIndices.count {
+                let chapterIndex = uncachedIndices[nextCursor]
+                nextCursor += 1
+                inFlight += 1
+                group.addTask { [provider, request, chapters, chapterIndex] in
+                    let content = await provider.getChapterContent(
+                        for: request,
+                        index: chapterIndex,
+                        knownChapters: chapters,
+                        needRefresh: false
+                    )
+                    return (chapterIndex, content)
                 }
             }
-
-            enqueueNextIfPossible()
 
             while let result = await group.next() {
                 inFlight -= 1
@@ -381,7 +377,21 @@ final class CacheDownloadManager {
                 }
                 completedCount += 1
                 progress = completedCount
-                enqueueNextIfPossible()
+
+                while !Task.isCancelled && inFlight < concurrency && nextCursor < uncachedIndices.count {
+                    let chapterIndex = uncachedIndices[nextCursor]
+                    nextCursor += 1
+                    inFlight += 1
+                    group.addTask { [provider, request, chapters, chapterIndex] in
+                        let content = await provider.getChapterContent(
+                            for: request,
+                            index: chapterIndex,
+                            knownChapters: chapters,
+                            needRefresh: false
+                        )
+                        return (chapterIndex, content)
+                    }
+                }
             }
         }
 
