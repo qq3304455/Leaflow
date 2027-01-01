@@ -9,7 +9,7 @@ struct CacheDownloadRequest: Sendable {
 }
 
 @MainActor
-protocol CacheDownloadBookProviding: AnyObject {
+protocol CacheDownloadBookProviding: AnyObject, Sendable {
     func getChapterList(for request: CacheDownloadRequest) async -> [Chapter]?
     func getChapterContent(
         for request: CacheDownloadRequest,
@@ -20,7 +20,7 @@ protocol CacheDownloadBookProviding: AnyObject {
 }
 
 @MainActor
-protocol CacheDownloadStoring: AnyObject {
+protocol CacheDownloadStoring: AnyObject, Sendable {
     func getChapterList(bookUrl: String) async -> [Chapter]?
     func isChapterCached(bookUrl: String, chapterIndex: Int) -> Bool
     func saveChapterPayload(
@@ -335,6 +335,7 @@ final class CacheDownloadManager {
 
         let concurrency = max(1, min(maxConcurrency, 8))
         activeConcurrency = concurrency
+        let provider = bookProvider
         var nextCursor = 0
         var inFlight = 0
 
@@ -345,7 +346,7 @@ final class CacheDownloadManager {
                     nextCursor += 1
                     inFlight += 1
                     group.addTask { @MainActor in
-                        let content = await bookProvider.getChapterContent(
+                        let content = await provider.getChapterContent(
                             for: request,
                             index: chapterIndex,
                             knownChapters: chapters,
