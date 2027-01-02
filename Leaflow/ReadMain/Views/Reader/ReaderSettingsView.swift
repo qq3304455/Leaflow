@@ -914,6 +914,49 @@ private struct ReaderThemeFontAndSpacingSections: View {
             readerSettingsSectionFooter("整行：每行拉满；按文字：无文字区域不画线，自动避开图片。")
         }
 
+        readerSettingsSectionHeader("液态玻璃文字")
+
+        settingsCardRow(topGap: 2) {
+            Toggle("章节标题液态玻璃（方案 A）", isOn: $settings.liquidGlassTitleEnabled)
+        }
+
+        settingsCardRow {
+            Toggle("正文液态玻璃（方案 B）", isOn: $settings.liquidGlassBodyEnabled)
+        }
+
+        if settings.liquidGlassTitleEnabled || settings.liquidGlassBodyEnabled {
+            settingsCardRow {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("玻璃色调")
+                    Picker("玻璃色调", selection: $settings.liquidGlassTint) {
+                        ForEach(ReadingSettings.LiquidGlassTint.allCases) { tint in
+                            Text(tint.rawValue).tag(tint)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            if settings.liquidGlassBodyEnabled {
+                readerSettingsPanelCard {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("正文不透明度")
+                                .font(.readerUI(.subheadline).weight(.medium))
+                            Spacer()
+                            Text("\(Int((settings.liquidGlassBodyOpacity * 100).rounded()))%")
+                                .font(.readerUI(.caption).weight(.medium))
+                                .appThemeText(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $settings.liquidGlassBodyOpacity, in: 0.35...0.95, step: 0.01)
+                    }
+                }
+            }
+
+            readerSettingsSectionFooter("推荐搭配深色或彩色背景图使用；纯白背景下效果不明显。方案 A/B 可同时开启或单独使用。")
+        }
+
         readerSettingsSectionHeader("间距与边距")
 
         // 相邻字/行/段间距滑杆合并为面板 1

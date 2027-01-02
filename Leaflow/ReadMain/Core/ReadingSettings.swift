@@ -290,6 +290,102 @@ class ReadingSettings {
     var textUnderlineMode: TextUnderlineMode {
         didSet { save(); _invalidateContentStyleSignatureCache() }
     }
+    /// 液态玻璃文字色调预设（用于章节标题 / 正文液态玻璃效果）
+    enum LiquidGlassTint: String, CaseIterable, Codable, Identifiable {
+        case iceBlue = "冰蓝"
+        case lavender = "淡紫"
+        case cyan = "冰青"
+        case pureWhite = "纯白"
+
+        var id: String { rawValue }
+
+        fileprivate var fillRGB: String {
+            switch self {
+            case .iceBlue: return "215, 228, 255"
+            case .lavender: return "225, 215, 255"
+            case .cyan: return "210, 245, 255"
+            case .pureWhite: return "245, 248, 255"
+            }
+        }
+
+        fileprivate var glowRGB: String {
+            switch self {
+            case .iceBlue: return "175, 205, 255"
+            case .lavender: return "198, 178, 255"
+            case .cyan: return "162, 228, 250"
+            case .pureWhite: return "255, 255, 255"
+            }
+        }
+
+        fileprivate var shadowRGB: String {
+            switch self {
+            case .iceBlue: return "20, 45, 110"
+            case .lavender: return "42, 24, 102"
+            case .cyan: return "12, 68, 92"
+            case .pureWhite: return "15, 23, 42"
+            }
+        }
+    }
+
+    /// 方案 A：章节标题液态玻璃效果开关
+    var liquidGlassTitleEnabled: Bool {
+        didSet { save(); _invalidateContentStyleSignatureCache(); contentCustomizationVersion &+= 1 }
+    }
+    /// 方案 B：正文液态玻璃效果开关
+    var liquidGlassBodyEnabled: Bool {
+        didSet { save(); _invalidateContentStyleSignatureCache(); contentCustomizationVersion &+= 1 }
+    }
+    /// 液态玻璃色调
+    var liquidGlassTint: LiquidGlassTint {
+        didSet { save(); _invalidateContentStyleSignatureCache(); contentCustomizationVersion &+= 1 }
+    }
+    /// 正文液态玻璃不透明度（0.35...0.95）
+    var liquidGlassBodyOpacity: Double {
+        didSet {
+            let clamped = min(max(liquidGlassBodyOpacity, 0.35), 0.95)
+            if liquidGlassBodyOpacity != clamped {
+                liquidGlassBodyOpacity = clamped
+                return
+            }
+            save(); _invalidateContentStyleSignatureCache(); contentCustomizationVersion &+= 1
+        }
+    }
+
+    /// 生成液态玻璃文字注入 CSS 片段（独立于高亮规则开关）
+    var liquidGlassBodyStyles: [WebViewHighlightStylePayload] {
+        var styles: [WebViewHighlightStylePayload] = []
+        let tint = liquidGlassTint
+        if liquidGlassTitleEnabled {
+            let css = """
+            .chapter-title {
+              color: rgba(\(tint.fillRGB), 0.38) !important;
+              -webkit-text-stroke: 1.1px rgba(255, 255, 255, 0.88);
+              text-shadow:
+                0 0 1px rgba(255, 255, 255, 0.90),
+                0 0 10px rgba(\(tint.glowRGB), 0.55),
+                0 4px 12px rgba(\(tint.shadowRGB), 0.35);
+              font-weight: 700 !important;
+            }
+            """
+            styles.append(WebViewHighlightStylePayload(id: "__leaflow_liquid_glass_title__", css: css))
+        }
+        if liquidGlassBodyEnabled {
+            let alpha = String(format: "%.2f", min(max(liquidGlassBodyOpacity, 0.35), 0.95))
+            let css = """
+            .para {
+              color: rgba(\(tint.fillRGB), \(alpha)) !important;
+              -webkit-text-stroke: 0.35px rgba(255, 255, 255, 0.65);
+              text-shadow:
+                0 0 1px rgba(255, 255, 255, 0.55),
+                0 0 6px rgba(\(tint.glowRGB), 0.35),
+                0 2px 5px rgba(\(tint.shadowRGB), 0.45);
+            }
+            """
+            styles.append(WebViewHighlightStylePayload(id: "__leaflow_liquid_glass_body__", css: css))
+        }
+        return styles
+    }
+
     /// nil = 跟随正文颜色；非 nil = 独立底线颜色
     var textUnderlineColorHex: String? {
         didSet { save(); _invalidateContentStyleSignatureCache() }
@@ -1088,6 +1184,19 @@ class ReadingSettings {
         }
         paragraphSeparatorLines = min(max(defaults.integer(forKey: "paragraphSeparatorLines"), 0), 3)
         textUnderlineEnabled = defaults.object(forKey: "textUnderlineEnabled") as? Bool ?? false
+        liquidGlassTitleEnabled = defaults.object(forKey: "liquidGlassTitleEnabled") as? Bool ?? false
+        liquidGlassBodyEnabled = defaults.object(forKey: "liquidGlassBodyEnabled") as? Bool ?? false
+        if let rawTint = defaults.string(forKey: "liquidGlassTint"),
+           let storedTint = LiquidGlassTint(rawValue: rawTint) {
+            liquidGlassTint = storedTint
+        } else {
+            liquidGlassTint = .iceBlue
+        }
+        if defaults.object(forKey: "liquidGlassBodyOpacity") != nil {
+            liquidGlassBodyOpacity = min(max(defaults.double(forKey: "liquidGlassBodyOpacity"), 0.35), 0.95)
+        } else {
+            liquidGlassBodyOpacity = 0.78
+        }
         let storedUnderlineWeight: TextUnderlineWeight
         if let rawValue = defaults.string(forKey: "textUnderlineWeight"),
            let storedValue = TextUnderlineWeight(rawValue: rawValue) {
@@ -1349,6 +1458,10 @@ class ReadingSettings {
         ttsHighlightColorLight = loaded.ttsHighlightColorLight
         ttsHighlightColorDark = loaded.ttsHighlightColorDark
         textUnderlineColorHex = loaded.textUnderlineColorHex
+        liquidGlassTitleEnabled = loaded.liquidGlassTitleEnabled
+        liquidGlassBodyEnabled = loaded.liquidGlassBodyEnabled
+        liquidGlassTint = loaded.liquidGlassTint
+        liquidGlassBodyOpacity = loaded.liquidGlassBodyOpacity
         backgroundImage = loaded.backgroundImage
         readerBackgroundImageEnabled = loaded.readerBackgroundImageEnabled
         pageMode = loaded.pageMode
@@ -1515,6 +1628,10 @@ class ReadingSettings {
         defaults.set(textAlignment.rawValue, forKey: "textAlignment")
         defaults.set(paragraphSeparatorLines, forKey: "paragraphSeparatorLines")
         defaults.set(textUnderlineEnabled, forKey: "textUnderlineEnabled")
+        defaults.set(liquidGlassTitleEnabled, forKey: "liquidGlassTitleEnabled")
+        defaults.set(liquidGlassBodyEnabled, forKey: "liquidGlassBodyEnabled")
+        defaults.set(liquidGlassTint.rawValue, forKey: "liquidGlassTint")
+        defaults.set(liquidGlassBodyOpacity, forKey: "liquidGlassBodyOpacity")
         defaults.set(textUnderlineThicknessPt, forKey: "textUnderlineThicknessPt")
         defaults.set(textUnderlineOffsetPt, forKey: "textUnderlineOffsetPt")
         defaults.set(textUnderlinePattern.rawValue, forKey: "textUnderlinePattern")

@@ -308,7 +308,8 @@ enum WebViewVerticalScrollPayloadFactory {
                 )
             },
             highlightStyles: resolved.styles.map { WebViewHighlightStylePayload(id: $0.id, css: $0.css) },
-            bodyStyles: resolved.snippets.map { WebViewHighlightStylePayload(id: $0.id, css: $0.css) },
+            bodyStyles: resolved.snippets.map { WebViewHighlightStylePayload(id: $0.id, css: $0.css) }
+                + (contentOverride == nil ? settings.liquidGlassBodyStyles : []),
             extFontFaceCSS: customizationFontFaceCSS(resolved),
             scriptBundle: ReaderContentScriptBundle.make(resolved)
         )
